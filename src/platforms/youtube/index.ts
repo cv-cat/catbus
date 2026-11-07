@@ -17,8 +17,8 @@ export default definePlatform({
     web: {
       // 不登录也能看搜索、视频、评论、频道、播放列表和直播聊天（AGENTS 5.2）
       guest: true,
-      // Google 账号登录无法自动化：只支持从浏览器导入 cookie
-      login: { methods: ['cookie'], default: 'cookie' },
+      // 账密登录走纯 Node 的 BotGuard blob 模板（web/login.ts）；cookie 导入仍可用
+      login: { methods: ['password', 'cookie'], default: 'password' },
       commands: {
         'auth login': impl('full', 'authLogin'),
         'auth status': impl('full', 'authStatus'),

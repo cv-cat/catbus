@@ -1,6 +1,6 @@
 import { CatbusError } from '../../../core/errors.js'
 import { type DownloadOptions, downloadMedia } from '../../../core/files.js'
-import { cookieCredential, finishLogin, loginContext } from '../../../core/login.js'
+import { cookieCredential, finishLogin, freshCredential, loginContext } from '../../../core/login.js'
 import * as n from '../../../core/normalize.js'
 import * as rand from '../../../core/rand.js'
 import type { HandlerContext } from '../../../core/registry.js'
@@ -82,15 +82,53 @@ async function meOrNull(c: YtClient): Promise<UserRef | null> {
 }
 
 export async function authLogin(ctx: Ctx) {
+  const o = ctx.options as Record<string, any>
+  // 账密登录（纯 Node，无浏览器）：--email + --password，BotGuard blob 模板来自 config 的 youtube.templates
+  if (o.email || o.password) {
+    if (!o.email || !o.password) throw new CatbusError('USAGE', '账密登录需要 --email 和 --password 一起给')
+    return passwordAuthLogin(ctx, String(o.email), String(o.password))
+  }
   const credential = cookieCredential(ctx, COOKIE_DOMAIN)
   const c = yt(loginContext(ctx, credential))
   if (!c.loggedIn) {
     throw new CatbusError('USAGE', 'YouTube 的 cookie 需要包含 SAPISID（或 __Secure-3PAPISID）', {
-      hint: '在已登录的 youtube.com 页面，从开发者工具 Network 里任意一个 youtubei 请求复制完整的 Cookie 请求头',
+      hint: '账密登录用 --email + --password（需要 config 里的 youtube.templates）；或从已登录页面复制 Cookie 请求头',
     })
   }
   const user = await meOrNull(c)
   if (!user) throw new CatbusError('AUTH_REQUIRED', '登录没有成功：cookie 无效或已过期', { hint: '重新在浏览器登录 youtube.com 后复制 cookie' })
+  return finishLogin(ctx, credential, user)
+}
+
+/** 账密登录：拿模板 → passwordLogin → 校验 → finishLogin。 */
+async function passwordAuthLogin(ctx: Ctx, email: string, password: string) {
+  const { getConfig } = await import('../../../core/config.js')
+  const tplRaw = await getConfig(['youtube', 'templates'])
+  let tpl: { identifier: unknown; password: unknown }
+  if (tplRaw && typeof tplRaw === 'object' && 'identifier' in (tplRaw as object)) {
+    tpl = tplRaw as { identifier: unknown; password: unknown }
+  } else {
+    throw new CatbusError('USAGE', '账密登录需要 BotGuard blob 模板', {
+      hint: 'catbus config set youtube.templates <文件路径>（JSON：{"identifier":"...","password":"..."}，占位符 {{EMAIL}} {{PASSWORD}} {{TL}} {{DSH}}）',
+    })
+  }
+  const { passwordLogin } = await import('./login.js')
+  const credential = freshCredential(ctx, 'password')
+  const { cookies } = await passwordLogin(email, password, {
+    identifier: String(tpl.identifier),
+    password: String(tpl.password),
+  }, ctx.log)
+  const scope = (credential.scopes[''] ??= { cookies: [], tokens: {} })
+  for (const kv of cookies) {
+    const i = kv.indexOf('=')
+    // google.com 域的 cookie（SID/HSID 等）保持原域，youtube.com 域的用 .youtube.com
+    const domain = /^(SID|HSID|SSID|APISID|SAPISID|__Secure-1P|__Secure-3P|NID|ACCOUNT_CHOOSER|LSID|__Host-)/.test(kv.slice(0, i)) || kv.slice(0, i).startsWith('__Host-') ? '.google.com' : '.youtube.com'
+    scope.cookies.push({ name: kv.slice(0, i), value: kv.slice(i + 1), domain, path: '/', expires: null })
+  }
+  const c = yt(loginContext(ctx, credential))
+  if (!c.loggedIn) throw new CatbusError('AUTH_REQUIRED', '登录没有成功：拿到的 cookie 未生效', { hint: '稍后重试；反复失败说明 blob 模板已失效，需重新采集' })
+  const user = await meOrNull(c)
+  if (!user) throw new CatbusError('AUTH_REQUIRED', '登录没有成功：cookie 无效或已过期', { hint: 'blob 模板可能已失效，需重新采集' })
   return finishLogin(ctx, credential, user)
 }
 
