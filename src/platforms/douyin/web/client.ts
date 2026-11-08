@@ -427,6 +427,12 @@ export class Douyin {
     h.set('bd-ticket-guard-version', '2')
     h.set('bd-ticket-guard-web-version', String(ticketGuardVersion(tsSign)))
     h.set('bd-ticket-guard-web-sign-type', algo === 'hmac' ? '1' : '0')
+    // 写接口（requireDtrait）的 x-tt-session-dtrait 按 path 重算，不接受成品头。
+    // 实测修正：随包默认档案与凭证 cookie 自报的指纹（dy_swidth/dy_sheight/
+    // device_web_cpu_core/device_web_memory_size）自洽，纯算头能过 passport 门
+    // （实测空响应变成结构化 JSON）。缺 dtrait_blob/dtrait_profile 时回退默认档案，
+    // 只有档案与 blob 都算不出时才在 strict 检查里报错。
+    // 导入的设备素材优先级更高：dtraitBlob() 先取凭证字段再回退默认档案。
     const dtrait = this.dtraitHeader(api, { aid, origin, strict: requireDtrait, allowStatic: !requireDtrait })
     if (dtrait) h.set('x-tt-session-dtrait', dtrait)
   }

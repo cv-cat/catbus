@@ -528,9 +528,13 @@ export const itemUncollect = (ctx: Ctx) => collectItem(ctx, '0')
 /** 评论发布前的安全素材检查（上游 publish_comment 的前置条件）。 */
 function requireCommentSecurity(d: Douyin): void {
   if (!d.ticketMatchesSession()) throw authError(d.ctx, '发评论需要与 cookie 同一次登录的 ticket / ts_sign，请用扫码登录或导入配套凭证')
-  // 导入的成品头 session_dtrait 不算：它不能按当前 path 重算
+  // 实测修正：随包默认档案（real-device-20261017）与凭证 cookie 自报的指纹
+  // （dy_swidth/dy_sheight/device_web_cpu_core/device_web_memory_size）自洽，
+  // 纯算 dtrait 头能过 passport 门（空响应 → 结构化 JSON）。凭证缺
+  // dtrait_blob/dtrait_profile 时回退默认档案即可，真正算不出 blob 的情况
+  // 由 withBd 的 strict 检查兜底。
   if (!d.dtraitBlob()) {
-    throw new CatbusError('AUTH_REQUIRED', `发评论需要可按 path 重算的 dtrait 设备素材（${DTRAIT_BROKEN}），导入的成品 session_dtrait 不能用`, { hint: DTRAIT_HINT })
+    throw new CatbusError('AUTH_REQUIRED', `发评论需要可用的 dtrait 设备素材（${DTRAIT_BROKEN}），且无法回退到随包默认档案`, { hint: DTRAIT_HINT })
   }
 }
 
