@@ -493,7 +493,10 @@ export async function riskJson<T = DyJson>(res: HttpResponse): Promise<T> {
     })
   }
   if (!trimmed) {
-    throw new CatbusError('RISK_CONTROL', `接口返回空响应（HTTP ${res.status}），通常是签名参数不对或被风控拦截`, { detail: { kind: 'blocked', status: res.status, logid } })
+    throw new CatbusError('RISK_CONTROL', `接口返回空响应（HTTP ${res.status}）`, {
+      hint: '写接口（评论等）出现空响应多为会话风控：同一会话短时间连发会被拦（实测首条成功后立刻发第二条即触发），status_code=8 同源。冷却几分钟再试，或重新扫码登录拿新会话；只读接口空响应才是签名问题',
+      detail: { kind: 'blocked', status: res.status, logid },
+    })
   }
   if (text.includes('__ac_nonce') || text.includes('_$jsvmprt')) {
     throw new CatbusError('RISK_CONTROL', `命中 acrawler 挑战页（HTTP ${res.status}）`, { detail: { kind: 'blocked', status: res.status, logid } })

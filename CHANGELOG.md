@@ -26,6 +26,7 @@
 ### Fixed
 
 - 抖音：写接口（评论等）的 dtrait 设备素材校验过严——凭证缺 `dtrait_blob` / `dtrait_profile` 时直接拒绝发送。实测随包默认设备档案与凭证 cookie 自报的指纹（`dy_swidth` / `dy_sheight` / `device_web_cpu_core` / `device_web_memory_size`）自洽，纯算的 `x-tt-session-dtrait` 可通过 passport 校验；现在缺导入素材时回退默认档案（与上游一致），仅当 blob 完全算不出时才报错。终验：新扫码凭证纯 Node 发评论成功（2026-11-08 实测）。附带结论：评论接口 `status_code=8` 是会话级风控（重新登录即恢复），不是登录失效；`s_v_web_id` 指纹与 session 服务端绑定，导出凭证时必须保留原指纹
+- 抖音：写接口空响应的报错不再误导为「签名参数不对或被风控拦截」——实测签名无误，空响应（及 `status_code=8`）是会话级风控：同会话短时间连发评论即触发（首条成功后立刻发第二条实测复现）。hint 改为说明频率边界与恢复方式（冷却 / 重新扫码），`docs/platforms/douyin.md` 已知限制同步补录评论频率边界与 dtrait 实测结论
 
 ## [0.3.0] - 2026-11-05
 
