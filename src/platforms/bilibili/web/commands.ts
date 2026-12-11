@@ -365,6 +365,25 @@ function scheduleSeconds(input: string): number {
   return sec
 }
 
+function publishVote(options: { voteQuestion?: string; voteOption?: string[]; voteOffset?: number }): api.PublishVote | undefined {
+  const { voteQuestion, voteOption, voteOffset } = options
+  if (voteQuestion == null && voteOption == null && voteOffset == null) return
+  // 编辑器按 UTF-16 码元计数：Latin-1 占半个汉字。
+  const width = (s: string) => s.replace(/[^\u0000-\u00ff]/g, 'xx').length
+  const question = voteQuestion?.trim()
+  if (!question || width(question) > 24) throw new CatbusError('USAGE', '--vote-question 需要 1–12 个汉字或等宽文本')
+  if (!Array.isArray(voteOption) || voteOption.length < 2 || voteOption.length > 4) {
+    throw new CatbusError('USAGE', '--vote-option 需要给出 2–4 次')
+  }
+  const choices = voteOption.map((s: string) => s.trim())
+  if (choices.some((s) => !s || width(s) > 12 || s.includes(';')) || new Set(choices).size !== choices.length) {
+    throw new CatbusError('USAGE', '选项须非空、互不相同，每项最多 6 个汉字或等宽文本，不能含英文分号')
+  }
+  const progress = Math.round((voteOffset ?? 0) * 1000)
+  if (!Number.isSafeInteger(progress) || (voteOffset ?? 0) < 0) throw new CatbusError('USAGE', '--vote-offset 需要非负秒数')
+  return { question, choices, progress }
+}
+
 export async function itemPublish(ctx: Ctx) {
   const b = await bili(ctx)
   b.requireLogin()
@@ -374,9 +393,11 @@ export async function itemPublish(ctx: Ctx) {
   if (!o.tag?.length) throw new CatbusError('USAGE', 'B 站投稿至少需要一个 --tag')
   if (!o.category) throw new CatbusError('USAGE', 'B 站投稿需要 --category（分区 id）', { hint: 'catbus bilibili item categories' })
   const dtime = o.schedule ? scheduleSeconds(o.schedule) : undefined
+  const vote = publishVote(o)
   const video = await uploadVideo(b, await readMedia(b.http, o.video))
   const cover = o.cover ? await uploadCover(b, o.cover, '16:9') : ''
   const cover43 = o.cover43 ? await uploadCover(b, o.cover43, '4:3') : ''
+  if (vote) await api.preconfigureVote(b, video.biz_id, vote)
   const d = await api.submitArchive(b, {
     videos: [video],
     title: o.title,
