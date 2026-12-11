@@ -86,6 +86,9 @@ export default definePlatform({
         'item publish': impl('full', 'itemPublish', {
           supports: ['title', 'text', 'video', 'cover', 'tag', 'category', 'visibility', 'schedule'],
           options: {
+            voteQuestion: z.string().optional().describe('视频内投票弹幕的问题，最多 12 个汉字'),
+            voteOption: z.array(z.string()).optional().describe('投票选项，可重复 2–4 次，每项最多 6 个汉字'),
+            voteOffset: z.number().nonnegative().optional().describe('投票弹幕出现的秒数，可含小数，默认 0'),
             cover43: z.string().optional().describe('4:3 封面图片路径（稿件列表页）；B 站双封面，和 --cover 各给一张'),
             series: z.string().optional().describe('发布后加进合集（合集 ID 或合集链接）；挂到合集第一个小节下'),
             visibility: visibility('public', 'private'),

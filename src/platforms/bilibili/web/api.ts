@@ -616,6 +616,26 @@ export function uploadCover(b: Bili, data: Uint8Array, suffix: string) {
   return b.post(`${MEMBER}/x/vu/web/cover/up`, { headers: h.get(), form })
 }
 
+export interface PublishVote {
+  question: string
+  choices: string[]
+  progress: number
+}
+
+/** 投稿编辑器 preConfig 使用上传得到的 CID，尚无稿件 AID。 */
+export function preconfigureVote(b: Bili, cid: unknown, vote: PublishVote) {
+  if (!/^[1-9]\d*$/.test(String(cid))) throw new CatbusError('UPSTREAM', '上传响应缺少有效 CID，无法配置投票弹幕')
+  const [optionA, optionB, optionC, optionD] = vote.choices
+  const data = {
+    question: vote.question, optionA, optionB, optionC, optionD,
+    duration: 7000, posX_2: 97, posY_2: 85, pub_dynamic: false, has_self_def: '0',
+  }
+  return b.post(`${API}/x/v2/dm/command/post`, {
+    headers: headers('FORM').get(),
+    form: [['type', 9], ['cid', String(cid)], ['progress', vote.progress], ['plat', 10], ['data', JSON.stringify(data)], ['csrf', b.csrf]],
+  })
+}
+
 export interface ArchiveInput {
   /** 每项一个分 P。 */
   videos: { filename: string; title?: string; desc?: string; biz_id?: unknown }[]

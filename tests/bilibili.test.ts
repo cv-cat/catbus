@@ -27,6 +27,7 @@ const COOKIES =
   'buvid3=FAKE-BUVID3-0000infoc; b_nut=1789990000; _uuid=FAKE-UUID-0000infoc; buvid4=FAKE-BUVID4-0000; ' +
   'buvid_fp=0123456789abcdef0123456789abcdef; SESSDATA=fake-sessdata; bili_jct=fakecsrf0123456789abcdef01234567; ' +
   'DedeUserID=10001; DedeUserID__ckMd5=fakeckmd5; bili_ticket=fake.ticket; bili_ticket_expires=1790259200; rpdid=fake|rpdid'
+const CSRF = 'fakecsrf0123456789abcdef01234567'
 const MIXIN = 'ea1db124af3c7062474693fa704f4ff8'
 const BVID = 'BV1GJ411x7h7'
 const NOW = 1790000000123
@@ -1270,7 +1271,6 @@ describe('bilibili 评论置顶', () => {
 })
 
 describe('bilibili user update（非上游，没有对拍）', () => {
-  const CSRF = 'fakecsrf0123456789abcdef01234567'
   const ACCOUNT = 'https://api.bilibili.com/x/member/web/account'
   const MESSAGE = 'https://api.bilibili.com/x/member/uname/update/message'
   const space = (over: object = {}) => ({ mid: 10001, name: '旧名', face: 'http://i0.hdslb.com/bfs/face/a.jpg', sign: '旧签名', ...over })
@@ -1573,6 +1573,69 @@ describe('bilibili live list：CLI 分页', () => {
     } finally {
       restore()
       restoreRand()
+    }
+  })
+})
+
+describe('bilibili 投稿投票弹幕', () => {
+  const publish = { video: join(FIXTURES, 'vote.mp4'), title: '投票', tag: ['测试'], category: '17' }
+  const poll = { voteQuestion: '选哪个？', voteOption: ['甲', '乙', '丙', '丁'], voteOffset: 12.345 }
+
+  it.each([
+    { voteOffset: 1 }, { voteQuestion: '问题' }, { ...poll, voteOption: [' 甲', '甲'] },
+    { ...poll, voteQuestion: '长'.repeat(13) }, { ...poll, voteOption: ['a;b', '乙'] },
+    { ...poll, voteOption: ['甲', '乙', '丙', '丁', '戊'] }, { ...poll, voteOffset: -1 },
+  ])('无效配置在上传前返回 USAGE', async (options) => {
+    const result = await runCommand('itemPublish', { options: { ...publish, ...options } }, () => ({}))
+    expect(result.error).toMatchObject({ code: 'USAGE' })
+    expect(result.urls).toEqual([])
+  })
+
+  it('两个选项且未指定时间时从零秒显示；普通投稿直接交稿', async () => {
+    writeFileSync(publish.video, '0123456789')
+    for (const withVote of [false, true]) {
+      const upload = loadCase('bilibili', 'upos_upload').responses.slice()
+      const options = withVote ? { ...publish, voteQuestion: '选哪个？', voteOption: ['甲', '乙'] } : publish
+      const { urls, bodies, error } = await runCommand('itemPublish', { options }, (url) => {
+        if (upload.length) return upload.shift()!.body
+        return url.includes('/command/post') ? ok({ idStr: '12345' }) : ok({ bvid: BVID })
+      })
+      expect(error).toBeUndefined()
+      const cards = urls.filter((url) => url.endsWith('/command/post'))
+      expect(cards).toHaveLength(withVote ? 1 : 0)
+      if (withVote) {
+        const form = new URLSearchParams(String(bodies[urls.indexOf(cards[0]!)]))
+        expect(form.get('progress')).toBe('0')
+        expect(JSON.parse(form.get('data')!)).not.toHaveProperty('optionC')
+      }
+    }
+  })
+
+  it.each([true, false])('按上传 CID 预配置投票，成功才提交稿件（成功=%s）', async (success) => {
+    writeFileSync(publish.video, '0123456789')
+    const upload = loadCase('bilibili', 'upos_upload').responses.slice()
+    const { urls, bodies, result, error } = await runCommand('itemPublish', { options: { ...publish, ...poll } }, (url) => {
+      if (upload.length) return upload.shift()!.body
+      if (url.includes('/command/post')) return success ? ok({ idStr: '12345' }) : { code: -400, message: '投票配置失败' }
+      return ok({ bvid: BVID, aid: 80433022 })
+    })
+    const index = urls.indexOf('https://api.bilibili.com/x/v2/dm/command/post')
+    expect(index).toBe(loadCase('bilibili', 'upos_upload').responses.length)
+    const form = new URLSearchParams(String(bodies[index]))
+    expect(Object.fromEntries(form)).toEqual({
+      type: '9', plat: '10', cid: '999', progress: '12345', csrf: CSRF, data: expect.any(String),
+    })
+    expect(JSON.parse(form.get('data')!)).toEqual({
+      duration: 7000, posX_2: 97, posY_2: 85, question: '选哪个？', optionA: '甲', optionB: '乙',
+      optionC: '丙', optionD: '丁', pub_dynamic: false, has_self_def: '0',
+    })
+    if (success) {
+      expect(error).toBeUndefined()
+      expect(result.id).toBe(BVID)
+      expect(urls[index + 1]).toContain('/add')
+    } else {
+      expect(error).toBeDefined()
+      expect(urls).toHaveLength(index + 1)
     }
   })
 })
