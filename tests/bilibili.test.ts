@@ -1378,6 +1378,58 @@ describe('bilibili 定时发布', () => {
   })
 })
 
+describe('bilibili 投稿话题', () => {
+  it('投稿请求携带话题 ID 与名称，未指定时保留原来的默认值', async () => {
+    const requests: PreparedRequest[] = []
+    const restore = mockSender((p) => {
+      requests.push(p)
+      return fakeResponse({ code: 0, message: '0', data: { bvid: BVID } }, { headers: [['content-type', 'application/json']], url: p.url })
+    })
+    const base = { videos: [{ filename: 'n1', biz_id: 9 }], title: 't', tid: 17, tag: 'a' }
+    try {
+      await logged((b) => api.submitArchive(b, { ...base, topicId: 1255303, topicName: 'AI IN ALL！' }))
+      await logged((b) => api.submitArchive(b, base))
+    } finally { restore() }
+    const bodies = requests.map((p) => JSON.parse(Buffer.from(p.body as Uint8Array).toString('utf8')))
+    expect(bodies[0]).toMatchObject({ topic_id: 1255303, topic_name: 'AI IN ALL！' })
+    expect(bodies[1]).toMatchObject({ topic_id: 0, topic_name: '' })
+  })
+
+  it('投稿命令将话题参数传到最终提交请求', async () => {
+    const { error, bodies } = await runCommand('itemPublish', {
+      options: { video: COVER_FILE, title: 't', tag: ['a'], category: '17', topic: ['1255303'], topicName: 'AI IN ALL！' },
+    }, (url) => {
+      if (url.includes('/preupload?')) return { OK: 1, endpoint: 'https://upload.example', upos_uri: 'upos://demo/test.mp4', auth: 'fake', biz_id: 9, chunk_size: 1024 }
+      if (url.includes('uploads&')) return { OK: 1, upload_id: 'fake-upload' }
+      if (url.startsWith('https://upload.example/')) return { OK: 1 }
+      if (url.includes('/x/vu/web/add/v3')) return { code: 0, message: '0', data: { bvid: BVID } }
+      return { code: 0, message: '0', data: {} }
+    })
+    expect(error).toBeUndefined()
+    const body = bodies.find((b) => typeof b === 'string' && b.includes('"topic_id"'))
+    expect(JSON.parse(String(body))).toMatchObject({ topic_id: 1255303, topic_name: 'AI IN ALL！' })
+  })
+
+  it('无效的话题参数在上传前报错', async () => {
+    for (const options of [
+      { topic: ['1255303'] }, { topicName: 'AI IN ALL！' },
+      { topic: ['abc'], topicName: 'AI IN ALL！' }, { topic: ['1', '2'], topicName: '话题' },
+      { topic: ['0'], topicName: '话题' }, { topic: ['9007199254740992'], topicName: '话题' },
+      { topic: ['1255303'], topicName: '  ' },
+    ]) {
+      const { error, urls } = await runCommand('itemPublish', { options: { video: COVER_FILE, title: 't', tag: ['a'], category: '17', ...options } }, () => ({}))
+      expect(error, JSON.stringify(options)).toMatchObject({ code: 'USAGE' })
+      expect(urls).toEqual([])
+    }
+  })
+
+  it('投稿命令暴露话题选项', () => {
+    const c = web().commands.get('item publish')!
+    expect(c.options).toHaveProperty('topic')
+    expect(c.options).toHaveProperty('topicName')
+  })
+})
+
 describe('bilibili 双封面（16:9 + 4:3）与只改资料', () => {
   const VIEW = 'https://member.bilibili.com/x/vupre/web/archive/view'
   const COVER_UP = 'https://member.bilibili.com/x/vu/web/cover/up'
@@ -1577,6 +1629,82 @@ describe('bilibili live list：CLI 分页', () => {
   })
 })
 
+describe('bilibili 评论区投票', () => {
+  useTempHome()
+  const options = { title: '选张头像', option: ['蓝', '绿'], duration: '48h' }
+  const voteUrl = 'https://t.bilibili.com/vote/h5/index/#/result?vote_id=123'
+
+  it('文字投票仅创建一次，返回可用于评论的入口', async () => {
+    const { urls, bodies, result, error } = await runCommand('voteCreate', { options }, () => ok({ vote_id: 123 }))
+    expect(error).toBeUndefined()
+    expect(urls).toEqual(['https://api.bilibili.com/x/vote/create?csrf=fakecsrf0123456789abcdef01234567'])
+    expect(JSON.parse(String(bodies[0]))).toEqual({ vote_info: {
+      title: '选张头像', desc: '', type: 0, duration: 172800, vote_publisher: 10001,
+      options: [{ opt_desc: '蓝' }, { opt_desc: '绿' }], choice_cnt: 1, only_fans_level: 0, release_scene: 'reply',
+    } })
+    expect(result).toEqual({ id: '123', url: voteUrl })
+  })
+
+  it('图片与选项按顺序配对，从绝对截止时刻算剩余时间', async () => {
+    let uploads = 0
+    const { urls, bodies, requests, error } = await runCommand('voteCreate', { options: {
+      ...options, duration: undefined, endsAt: new Date(NOW + 900_000).toISOString(), image: [IMAGE_FILE, COVER_FILE],
+    } }, (url) => url.includes('/upload_bfs') ? ok({ image_url: `image-${++uploads}` }) : ok({ vote_id: 123 }))
+    expect(error).toBeUndefined()
+    expect(uploads).toBe(2)
+    expect(urls).toHaveLength(3)
+    expect(requests[0]?.multipart?.[0]?.filename).toBe('pic.png')
+    expect(requests[1]?.multipart?.[0]?.filename).toBe('cover.JPG')
+    expect(JSON.parse(String(bodies[2])).vote_info).toMatchObject({
+      type: 1, duration: 900, options: [{ opt_desc: '蓝', img_url: 'image-1' }, { opt_desc: '绿', img_url: 'image-2' }],
+    })
+  })
+
+  it('截止时间已过或图片上传失败时不创建投票', async () => {
+    const expired = await runCommand('voteCreate', { options: { ...options, endsAt: new Date(NOW - 1).toISOString() } }, () => ok({}))
+    expect(expired.error).toMatchObject({ code: 'USAGE' })
+    expect(expired.urls).toEqual([])
+    const failed = await runCommand('voteCreate', { options: { ...options, image: [IMAGE_FILE, IMAGE_FILE] } }, () => ok({}))
+    expect(failed.error).toMatchObject({ code: 'UPSTREAM' })
+    expect(failed.urls).toHaveLength(1)
+    expect(failed.urls[0]).toContain('/upload_bfs')
+  })
+
+  it.each([
+    ['--duration', '48h', '--image', 'one.png'],
+    ['--duration', '48h', '--ends-at', '2030-04-03T18:00:00+08:00'],
+    ['--ends-at', '2030-04-03T18:00:00'],
+    [],
+  ])('CLI 校验图片数与互斥截止参数 %j', async (...flags) => {
+    const r = await cli('bilibili', 'vote', 'create', '--title', '选张头像', '--option', '蓝', '--option', '绿', ...flags, '-q')
+    expect(r.env.error.code).toBe('USAGE')
+  })
+
+  it('查询读取服务端票数和截止时间，未返回的零票按网页规则显示', async () => {
+    const { urls, result, error } = await runCommand('voteGet', { args: { vote: '123' } }, () => ok({ vote_info: {
+      vote_id: 123, title: '选张头像', end_time: 1795930905, join_num: 4,
+      options: [{ opt_idx: 1, opt_desc: '蓝', img_url: 'image-1', cnt: 4 }, { opt_idx: 2, opt_desc: '绿' }],
+    } }))
+    expect(error).toBeUndefined()
+    expect(urls).toEqual(['https://api.bilibili.com/x/vote/vote_info?vote_id=123'])
+    expect(result).toEqual({ id: '123', url: voteUrl, title: '选张头像', description: null,
+      ends_at: expect.any(String), participants: 4, options: [
+        { id: '1', text: '蓝', image: 'image-1', votes: 4 }, { id: '2', text: '绿', image: null, votes: 0 },
+      ],
+    })
+    expect(Date.parse(result.ends_at)).toBe(1795930905000)
+  })
+
+  it('保留评论全文与上期链接，末尾的投票入口随评论 ID 一同返回', async () => {
+    const original = '请投票\n上一期｜https://www.bilibili.com/video/' + BVID + '/'
+    const { result, bodies, error } = await runCommand('commentAdd', { args: { item: BVID, text: original }, options: { vote: '123' } }, () => ok({ rpid_str: '456' }))
+    const text = original + '\n\n投票｜' + voteUrl
+    expect(error).toBeUndefined()
+    expect(new URLSearchParams(String(bodies[0])).get('message')).toBe(text)
+    expect(result).toMatchObject({ id: '456', text })
+  })
+})
+
 describe('bilibili 投稿投票弹幕', () => {
   const publish = { video: join(FIXTURES, 'vote.mp4'), title: '投票', tag: ['测试'], category: '17' }
   const poll = { voteQuestion: '选哪个？', voteOption: ['甲', '乙', '丙', '丁'], voteOffset: 12.345 }
@@ -1609,6 +1737,20 @@ describe('bilibili 投稿投票弹幕', () => {
         expect(JSON.parse(form.get('data')!)).not.toHaveProperty('optionC')
       }
     }
+  })
+
+  it('投稿同时带话题和弹幕投票时，预配置投票后保留稿件话题', async () => {
+    writeFileSync(publish.video, '0123456789')
+    const upload = loadCase('bilibili', 'upos_upload').responses.slice()
+    const options = { ...publish, ...poll, topic: ['1255303'], topicName: 'AI IN ALL！' }
+    const { urls, bodies, error } = await runCommand('itemPublish', { options }, (url) => {
+      if (upload.length) return upload.shift()!.body
+      return url.includes('/command/post') ? ok({ idStr: '12345' }) : ok({ bvid: BVID })
+    })
+    expect(error).toBeUndefined()
+    expect(urls.at(-2)).toContain('/command/post')
+    expect(urls.at(-1)).toContain('/add')
+    expect(JSON.parse(String(bodies.at(-1)))).toMatchObject({ topic_id: 1255303, topic_name: 'AI IN ALL！' })
   })
 
   it.each([true, false])('按上传 CID 预配置投票，成功才提交稿件（成功=%s）', async (success) => {

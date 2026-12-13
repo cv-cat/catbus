@@ -268,6 +268,9 @@ catbus xianyu item get <id> -e app           # app 端尚未实现：NOT_IMPLEME
 | bilibili | `item coin <item> [--count 1\|2] [--like]` | 投币；`--like` 同时点赞 | `{id}` |
 | bilibili | `item triple <item>` | 一键三连 | `{id}` |
 | bilibili | `item edit <item> [--video <文件>] [--title <标题>] [--text <简介>] [--cover <16:9 图>] [--cover43 <4:3 图>] [--schedule <ISO 时间>\|none] [--tag <标签>...] [--category <分区 id>] [--visibility public\|private]` | 编辑已投稿件；给出 `--video` 时替换视频（先上传新文件，再走 `x/vu/web/edit`），不给则只改资料，分 P 沿用原稿的 `filename` + `cid`，可见性沿用原稿的 `is_only_self`，提交后重新审核。缺省沿用原标题/简介/封面/标签/分区。B 站封面分 16:9（`--cover`，播放页）与 4:3（`--cover43`，稿件列表页）两张，只给一张时另一张沿用原图。`--schedule` 改期、`none` 取消定时，不给时沿用原稿的定时 | Item |
+| bilibili | `vote create --title <题面> --option <选项>… [--image <图片>…] [--text <说明>] (--duration <时长> 或 --ends-at <带时区的 ISO 时间>)` | 创建评论区使用的单选投票；图片按选项顺序一一对应 | `{id url}` |
+| bilibili | `vote get <vote>` | 按投票 ID 查询选项、票数和实际截止时间 | Vote |
+| bilibili | `comment add <item> <text> --vote <投票 ID>` | 在原评论末尾附上 B 站投票页链接，返回的评论 ID 可交给 `comment pin` | Comment |
 | bilibili | `series add <series> <item>` | 把已发布的稿件加进合集（`x2/creative/web/season/section/episodes/add`），挂到合集的第一个小节下；只能加进自己创建的合集 | `{id}`（稿件 BV 号） |
 | bilibili | `series sort <series> [--order asc\|desc]` | 按发布时间重排合集第一个小节里的稿件（`x2/creative/web/season/section/edit`），`asc` 最早在前（默认），`desc` 最新在前；只能排自己创建的合集，合集自己的「排序方式」开关仍要在网页端设置 | `{id moved}`（合集 ID、移动的稿件数，顺序已对时为 0） |
 | bilibili | `item subtitles <item>` | 字幕 | Subtitle[] |
@@ -281,7 +284,7 @@ catbus xianyu item get <id> -e app           # app 端尚未实现：NOT_IMPLEME
 | bilibili | `draft delete <id>` | 删专栏草稿 | `{id}` |
 | bilibili | `user items <user> [--keyword <词>]` | 私有选项：只看投稿里匹配关键词的 | Item[] |
 | bilibili | `item collect` / `uncollect <item> [--folder <收藏夹 id>]` | 私有选项：收藏进 / 移出指定收藏夹，多个用逗号分隔。不给时收藏进第一个收藏夹，取消时从所有收藏夹移出 | `{id}` |
-| bilibili | `item publish [--source <来源>] [--dynamic <文案>] [--allow-reprint] [--cover43 <4:3 图>] [--series <合集>] | 私有选项：`--source` 表示转载并给出来源，不给为自制；`--dynamic` 为同步到动态的文案；默认禁止转载，`--allow-reprint` 允许；`--cover43` 是稿件列表页的 4:3 封面，和 `--cover`（播放页 16:9）一起构成 B 站的双封面；`--series` 发布后把稿件加进合集（合集 ID 或合集链接），挂到合集第一个小节下 | Item |
+| bilibili | `item publish [--topic <话题 id>] [--topic-name <话题名称>] [--source <来源>] [--dynamic <文案>] [--allow-reprint] [--cover43 <4:3 图>] [--series <合集>] | `--topic` 和 `--topic-name` 必须同时给出，话题 ID 为正整数，一次只允许一个话题；不提供时沿用无话题的请求。私有选项：`--source` 表示转载并给出来源，不给为自制；`--dynamic` 为同步到动态的文案；默认禁止转载，`--allow-reprint` 允许；`--cover43` 是稿件列表页的 4:3 封面，和 `--cover`（播放页 16:9）一起构成 B 站的双封面；`--series` 发布后把稿件加进合集（合集 ID 或合集链接），挂到合集第一个小节下 | Item |
 | bilibili | `item publish --vote-question <问题> --vote-option <选项>... [--vote-offset <秒>]` | 投稿时以新上传的 CID 配置一张播放器投票卡（2–4 项，时间从视频开头计），配置成功后提交稿件 | Item |
 | bilibili | `comment add <item> <text> --reply-to <comment> [--root <comment>]` | 私有选项：回复楼中楼时 `--root` 给根评论、`--reply-to` 给被回复的那条；不给 `--root` 时 `--reply-to` 就是根评论 | Comment |
 | bilibili | `comment pin <item> <comment>` / `comment unpin <item> <comment>` | 置顶 / 取消置顶一级评论（`x/v2/reply/top`）。只能置顶自己管理的评论区里的一级评论；已有置顶时再置顶报 12029 | `{id}`（评论 ID） |
@@ -881,6 +884,7 @@ stdout 只输出结果。日志、提示、进度、二维码一律输出到 std
 
 | 类型 | 字段 |
 |---|---|
+| Vote | `id url title description ends_at participants options[{id text image votes}]`，缺省票数按 B 站展示为 0 |
 | Subtitle | `lang name url lines[{from to text}]`，`lang` 缺失时为 null |
 | Danmaku | `id item_id offset text created_at`，`offset` 为视频内的秒数 |
 | Order | `id status total:Price items:Item[] created_at` |
