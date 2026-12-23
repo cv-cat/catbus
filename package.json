@@ -82,12 +82,12 @@
   "devDependencies": {
     "@types/crypto-js": "^4.2.2",
     "@types/jsdom": "^30.0.0",
-    "@types/node": "^22.20.4",
+    "@types/node": "^22.20.8",
     "@types/qrcode": "^1.5.6",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.4",
     "@types/yazl": "^3.3.1",
-    "fontkit": "^2.0.4",
-    "typescript": "^7.0.2",
-    "vitest": "^5.0.2"
+    "fontkit": "^3.1.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }
