@@ -8,6 +8,10 @@
 
 ### Added
 
+- 新增 `baijia`（百家号）、`toutiao`（今日头条）、`zhihu`（知乎）三个平台的 web 端（移植自各自的 Apis 仓库，登录链契约经真机抓包复核）：
+  - baijia：扫码（getqrcode→unicast 轮询→qrbdusslogin）与 cookie 登录；匿名读公开文章与 `site:` 搜索；创作者作品列表 / 删除；网页发布（封面上传走 uploadproxy multipart；`errno=10000015` 时用 `--ticket as,ds,tk` 注入滑块票据）
+  - toutiao：SSO 扫码与 cookie 登录；公开热榜（匿名）；创作者草稿列表 / 删除；`item get` / `search` / `publish` 走 `--relay` 浏览器中继（CDP 驱动调试 Chrome，端到端实测）
+  - zhihu：扫码（确认拍直接带 access_token 并种 z_c0）与 cookie 登录；综合搜索与回答 / 文章详情（`x-zse-96` 签名，static/zhihu 原样加载上游签名 JS）；纯 HTTP 发布（建草稿→存正文→发布，端到端实测）
 - bilibili、weibo、douyin、kuaishou：`keyword hot`（热搜榜），输出 Keyword[]，`heat` 为热度值（快手的「1113.8万」换算成整数），按榜单顺序，不含置顶词。上游都没有热搜接口，请求按各自网页端补的，没有对拍：bilibili 是搜索框的 `x/web-interface/wbi/search/square`（最多 50 条）；weibo 是热搜榜 `ajax/side/hotSearch`（去掉广告位）；douyin 是热榜页的 `aweme/v1/web/hot/search/list`（不含实时上升热点）；kuaishou 是旧版网页端首页的 GraphQL `visionHotRank`（新版网页端已不展示热榜，接口随时可能下线）
 - 新增 `discord` 平台：按 macOS 桌面协议连接，默认使用 `pc` 端，支持扫码、账号密码及 Token 登录、服务器与频道、消息与附件、好友和表情回应、实时消息。支持人工验证码与通行密钥验证；旧版 web 登录信息会迁移至 pc。验证范围与限制见 `docs/platforms/discord.md`。
 - mteam：`item download --qbit` 的推送结果进入信封：成功时 `data` 为 `{id files qbit}`，`qbit.status` 为 `added` 或 `exists`（已在任务列表）；推送失败时报 `NETWORK` / `ERROR` / `UPSTREAM`，`error.detail` 为 `{qbit: "failed", id, files, http_status}`，列出已保存的种子文件。`bonus history` 的 `note` 去掉站点原文里的 IP 和 `[TID=…]` 等标记，促销、考核标签转成中文；`url` 改为相关种子的详情页（原来 `TRACKER` 记录总是 null）
@@ -25,7 +29,7 @@
 - 新增 `youtube`（YouTube，别名 `yt`）平台的 web 端。没有上游仓库，直接对接 YouTube 网页背后的 InnerTube 接口（`/youtubei/v1/`），接口说明见 `src/platforms/youtube/UPSTREAM`：
   - 不登录可用：`item get` / `search`（`--sort general|popular`、`--time`、`--type`）/ `related` / `media` / `download`，`comment list` / `replies`，`user get` / `search` / `items`，`series list` / `items`（播放列表），`keyword suggest`，`live get` / `search` / `history` / `listen`（直播聊天）
   - 需要登录：`feed list`（首页推荐、订阅流），`history list`，`notice list` / `count`，`user likes` / `collects`（稍后观看）/ `following`（只能看自己的），`item like` / `unlike` / `collect` / `uncollect`，`user follow` / `unfollow`（订阅），`comment add`（含 `--reply-to`）/ `delete` / `like` / `unlike`
-  - 登录只支持导入浏览器 cookie；支持多账号（`-a`、`auth use`）。没有开 YouTube 频道的 Google 账号以 Google 账号 ID 作为用户 ID
+  - 登录两种方式：**账号密码**（`--email` / `--password`，纯 Node 无浏览器，默认）与导入浏览器 cookie；支持多账号（`-a`、`auth use`）。没有开 YouTube 频道的 Google 账号以 Google 账号 ID 作为用户 ID。账密登录的 BotGuard 校验用 blob 模板复用（inner 模板与 tsdict 原配，占位符替换会话参数，实测跨会话可复用；模板格式见 `youtube_blob_templates.example.json`，路径配在 `youtube.templates`；模板失效或触发账号风控时报 `UPSTREAM` 并提示重采）
   - `item media` / `download` 走 VISIONOS 客户端、不带登录，给出最清晰的视频轨和音频轨两个文件；同一出口 IP 请求过多时 YouTube 会要求人机验证（`RISK_CONTROL`）
   - `item list`（自己上传的视频，数据来自 YouTube Studio）；`live send`：发直播聊天文字消息；`channel create`：给账号开频道
   - `item publish`（◐ 部分支持）：发布视频（标题、简介、标签、`--visibility public|private`、`--schedule` 定时发布）。自定义封面（`--cover`）未经真机验证，可能需要已验证的账号；`item delete`：删除自己的视频（需要确认，2026-10-30 实测通过）。两者走 YouTube Studio：建视频和删除要求网页端 BotGuard 校验，由本机的无头 Chromium 计算，其余请求都由 Node 发出。Chromium 按 `catbus config set youtube.browser <路径>`、环境变量 `CATBUS_YOUTUBE_BROWSER`、Playwright 缓存的顺序查找，不使用系统里的 Google Chrome（AGENTS.md 5.7）
@@ -49,6 +53,11 @@
 ### Fixed
 
 - xhs：扫码确认后的短信人机验证适配主站 2026-11-09 实测的新协议（HTTP 471，`verifyType 213` 登录强制短信验证，替代 0.3.0 适配的验证页链 120）。在登录链的会话上直接验证（不重建验证页会话、无 vc/init），验证码发到输入的手机号（`--phone` 或终端输入，需与账号绑定手机一致；非交互下与验证码一起从 stdin 读两行）；getverifyuserinfo / vc/send / vc/check 的请求键序照实测。120 链保留：服务端按环境在两条验证间切换。短信登录（`--method sms`）的独立链路不变
+
+### Fixed
+
+- 抖音：写接口（评论等）的 dtrait 设备素材校验过严——凭证缺 `dtrait_blob` / `dtrait_profile` 时直接拒绝发送。实测随包默认设备档案与凭证 cookie 自报的指纹（`dy_swidth` / `dy_sheight` / `device_web_cpu_core` / `device_web_memory_size`）自洽，纯算的 `x-tt-session-dtrait` 可通过 passport 校验；现在缺导入素材时回退默认档案（与上游一致），仅当 blob 完全算不出时才报错。终验：新扫码凭证纯 Node 发评论成功（2026-11-08 实测）。附带结论：评论接口 `status_code=8` 是会话级风控（重新登录即恢复），不是登录失效；`s_v_web_id` 指纹与 session 服务端绑定，导出凭证时必须保留原指纹
+- 抖音：写接口空响应的报错不再误导为「签名参数不对或被风控拦截」——实测签名无误，空响应（及 `status_code=8`）是会话级风控：同会话短时间连发评论即触发（首条成功后立刻发第二条实测复现）。hint 改为说明频率边界与恢复方式（冷却 / 重新扫码），`docs/platforms/douyin.md` 已知限制同步补录评论频率边界与 dtrait 实测结论
 
 ## [0.3.0] - 2026-11-05
 

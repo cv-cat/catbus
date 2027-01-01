@@ -427,6 +427,12 @@ export class Douyin {
     h.set('bd-ticket-guard-version', '2')
     h.set('bd-ticket-guard-web-version', String(ticketGuardVersion(tsSign)))
     h.set('bd-ticket-guard-web-sign-type', algo === 'hmac' ? '1' : '0')
+    // 写接口（requireDtrait）的 x-tt-session-dtrait 按 path 重算，不接受成品头。
+    // 实测修正：随包默认档案与凭证 cookie 自报的指纹（dy_swidth/dy_sheight/
+    // device_web_cpu_core/device_web_memory_size）自洽，纯算头能过 passport 门
+    // （实测空响应变成结构化 JSON）。缺 dtrait_blob/dtrait_profile 时回退默认档案，
+    // 只有档案与 blob 都算不出时才在 strict 检查里报错。
+    // 导入的设备素材优先级更高：dtraitBlob() 先取凭证字段再回退默认档案。
     const dtrait = this.dtraitHeader(api, { aid, origin, strict: requireDtrait, allowStatic: !requireDtrait })
     if (dtrait) h.set('x-tt-session-dtrait', dtrait)
   }
@@ -487,7 +493,10 @@ export async function riskJson<T = DyJson>(res: HttpResponse): Promise<T> {
     })
   }
   if (!trimmed) {
-    throw new CatbusError('RISK_CONTROL', `接口返回空响应（HTTP ${res.status}），通常是签名参数不对或被风控拦截`, { detail: { kind: 'blocked', status: res.status, logid } })
+    throw new CatbusError('RISK_CONTROL', `接口返回空响应（HTTP ${res.status}）`, {
+      hint: '写接口（评论等）出现空响应多为会话风控：同一会话短时间连发会被拦（实测首条成功后立刻发第二条即触发），status_code=8 同源。冷却几分钟再试，或重新扫码登录拿新会话；只读接口空响应才是签名问题',
+      detail: { kind: 'blocked', status: res.status, logid },
+    })
   }
   if (text.includes('__ac_nonce') || text.includes('_$jsvmprt')) {
     throw new CatbusError('RISK_CONTROL', `命中 acrawler 挑战页（HTTP ${res.status}）`, { detail: { kind: 'blocked', status: res.status, logid } })

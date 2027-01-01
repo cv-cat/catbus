@@ -120,6 +120,9 @@ catbus xianyu item get <id> -e app           # app 端尚未实现：NOT_IMPLEME
 | `taobao` | `tb` |
 | `jd` | `jingdong` |
 | `x` | `twitter` |
+| `baijia` | `baijiahao`, `bjh` |
+| `toutiao` | `jinritoutiao` |
+| `zhihu` | `zh` |
 | `12306` | — |
 | `youtube` | `yt` |
 | `jimeng` | `dreamina` |
@@ -196,6 +199,9 @@ catbus xianyu item get <id> -e app           # app 端尚未实现：NOT_IMPLEME
 | jimeng | 作品（目前没有 item 命令） |
 | maoyan | 演出项目 |
 | mteam | 种子资源（输出 Torrent，含统一 Item 字段及 PT 元数据） |
+| baijia | 文章 |
+| toutiao | 作品 |
+| zhihu | 内容 |
 | discord | 消息（使用 `msg` 词表） |
 
 各动作的说明：

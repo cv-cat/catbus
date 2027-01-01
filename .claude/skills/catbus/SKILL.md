@@ -1,6 +1,6 @@
 ---
 name: catbus
-description: 用 catbus CLI 读取或操作小红书（RedNote）、抖音、TikTok、B 站（Bilibili）、快手、微博、闲鱼、淘宝、京东、X（Twitter）、YouTube、12306 铁路、猫眼演出、即梦、M-Team、Discord 这 16 个平台：搜索、详情、评论、用户、推荐流、下载、发布、点赞关注、私信、直播弹幕、列车余票票价、演出查询、即梦多账号切换，输出统一的 JSON。用户要查询、采集、导出、监听或操作这些平台上的内容和账号时使用。
+description: 用 catbus CLI 读取或操作小红书（RedNote）、抖音、TikTok、B 站（Bilibili）、快手、微博、闲鱼、淘宝、京东、X（Twitter）、YouTube、12306 铁路、百家号、今日头条、知乎、猫眼演出、即梦、M-Team、Discord 这 19 个平台：搜索、详情、评论、用户、推荐流、下载、发布、点赞关注、私信、直播弹幕、列车余票票价、演出查询、即梦多账号切换，输出统一的 JSON。用户要查询、采集、导出、监听或操作这些平台上的内容和账号时使用。
 ---
 
 # catbus
@@ -41,9 +41,12 @@ catbus（猫巴士）是一个命令行工具，用**同一套命令、同一种
 | 即梦 | `jimeng` | `dreamina` | 作品 | 浏览器授权（只管 dreamina 的登录态） | [platforms/jimeng.md](platforms/jimeng.md) |
 | 猫眼演出 | `maoyan` | — | 演出项目 | 查询免登录，余票需扫码登录 | [platforms/maoyan.md](platforms/maoyan.md) |
 | M-Team | `mteam` | `mt` `m-team` `mantou` | 种子资源 | 官方 API Key、账密（邮箱 / TOTP 两步验证） | [platforms/mteam.md](platforms/mteam.md) |
+| 百家号 | `baijia` | `baijiahao` `bjh` | 文章 | 扫码 | [platforms/baijia.md](platforms/baijia.md) |
+| 今日头条 | `toutiao` | `jinritoutiao` | 作品 | 扫码 | [platforms/toutiao.md](platforms/toutiao.md) |
+| 知乎 | `zhihu` | `zh` | 内容 | 扫码 | [platforms/zhihu.md](platforms/zhihu.md) |
 | Discord | `discord` | — | 消息 | 扫码（默认）、账密、凭证导入 | [platforms/discord.md](platforms/discord.md) |
 
-**还不支持**：Instagram、Facebook、知乎、微信公众号、今日头条、得物、拼多多、美团、大众点评正在开发，现在执行会报「未知的平台」（`USAGE`）。用户问到时直接说还不支持，不要尝试调用，也不要拿别的平台凑数。
+**还不支持**：Instagram、Facebook、微信公众号、得物、拼多多、美团、大众点评正在开发，现在执行会报「未知的平台」（`USAGE`）。用户问到时直接说还不支持，不要尝试调用，也不要拿别的平台凑数。
 
 ## 命令语法
 

@@ -16,7 +16,27 @@ YouTube 不登录也能看大部分内容，所以和国内平台不同，web �
 
 ## 登录
 
-YouTube **只支持导入 cookie**（Google 账号登录无法自动化）：
+两种方式：**账号密码**（纯 Node，默认）和 **cookie 导入**。
+
+### 账号密码（纯 Node，无浏览器）
+
+```bash
+catbus youtube auth login --email you@gmail.com --password '你的密码'
+```
+
+链路照登录页逆向：ServiceLogin 会话（解析 `WIZ_global_data`）→ MI613e（邮箱步）→ B4hajb（密码步，TLS 内明文传输）→ CheckCookie/SetSID 逐跳收齐 Google/YouTube 全套 cookie，再调头像菜单接口校验。
+
+Google 登录页带 BotGuard 人机校验，这里用 **blob 模板复用**：两个 RPC 的 inner 模板（identifier 与 password 各一，从真实登录会话采集，与 tsdict 原配）里只有邮箱、密码、TL、DSH 等会话参数会变，占位符替换后可跨会话复用（实测同一对模板多连发登录通过）。模板放在配置 `youtube.templates` 指向的 JSON 文件（格式见仓库根目录 `youtube_blob_templates.example.json`）：
+
+```bash
+catbus config set youtube.templates @/path/to/youtube_blob_templates.json
+```
+
+- 模板失效时 MI613e / B4hajb 会被拒（报 `UPSTREAM`，提示重新采集）——Google 轮换 blob 时按 example 的格式重采一次即可。
+- 触发账号风控（频繁登录）时同样报错，冷却一段时间再试。
+- 走代理时用环境变量 `HTTPS_PROXY` / `HTTP_PROXY`，不写死在配置里。
+
+### cookie 导入
 
 ```bash
 catbus youtube auth login --cookie @youtube-cookie.txt

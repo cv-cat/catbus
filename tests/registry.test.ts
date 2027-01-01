@@ -36,11 +36,11 @@ describe('注册表', () => {
   })
 
   it('web 端支持游客态的平台（AGENTS 5.2）', () => {
-    expect(PLATFORMS.filter((p) => primary(p).guest).map((p) => p.id)).toEqual(['youtube', '12306', 'maoyan'])
+    expect(PLATFORMS.filter((p) => primary(p).guest).map((p) => p.id)).toEqual(['youtube', '12306', 'baijia', 'toutiao', 'maoyan'])
   })
 
   /** 已经移植完的平台：上游有的（✓ / ◐）都有实现，○ 的都没有。移植完一个平台就加进来。 */
-  const PORTED = ['bilibili', 'taobao', 'weibo', 'x', 'kuaishou', 'xianyu', 'tiktok', 'jd', 'douyin', 'xhs', '12306', 'youtube', 'jimeng', 'maoyan', 'mteam', 'discord']
+  const PORTED = ['bilibili', 'taobao', 'weibo', 'x', 'kuaishou', 'xianyu', 'tiktok', 'jd', 'douyin', 'xhs', '12306', 'youtube', 'jimeng', 'maoyan', 'mteam', 'discord', 'baijia', 'toutiao', 'zhihu']
 
   it('已移植的平台：✓ / ◐ 的命令都已实现，○ 的都是 planned', () => {
     for (const p of PLATFORMS.filter((x) => PORTED.includes(x.id))) {
@@ -81,6 +81,9 @@ describe('注册表', () => {
       jimeng: [],
       maoyan: [],
       mteam: ['bonus get', 'bonus history', 'exam get', 'seed list', 'seed stats'],
+      baijia: [],
+      toutiao: [],
+      zhihu: [],
       discord: [
         'account settings', 'attachment download', 'channel create', 'channel delete', 'channel get', 'channel list',
         'channel update', 'device register', 'friend accept', 'friend add', 'friend block', 'friend delete', 'friend unblock',
