@@ -4,12 +4,15 @@ import { cookieCredential, finishLogin, freshCredential, loginContext } from '..
 import * as n from '../../../core/normalize.js'
 import * as rand from '../../../core/rand.js'
 import type { HandlerContext } from '../../../core/registry.js'
-import { type AuthStatus, type Event, type Keyword, RAW, type UserRef } from '../../../core/schemas.js'
+import { type AccountUser, type AuthStatus, type Event, type Keyword, RAW, type UserRef } from '../../../core/schemas.js'
 import { reconnecting } from '../../../core/stream.js'
 import { authError, isGuest, paged } from '../../../core/toolkit.js'
 import * as api from './api.js'
-import { MEDIA_UA, type YtClient, yt } from './client.js'
+import { MEDIA_UA, type YtClient, TV_UA, yt } from './client.js'
 import * as norm from './normalize.js'
+import { PotError, poMinter } from './pot.js'
+import * as playerjs from './playerjs.js'
+import { playerJsTest } from './playerjs.js'
 import { studio, studioConfig } from './studio.js'
 import {
   CHANNEL_TAB,
@@ -34,16 +37,18 @@ const COOKIE_DOMAIN = '.youtube.com'
  * 当前账号：头像菜单里的名字，ID 取「你的频道」入口的频道 ID。没有开频道的 Google 账号没有频道 ID，
  * 改用账号列表里的 obfuscatedGaiaId（Google 账号 ID，不会变）。没登录或 cookie 失效时为 null。
  */
-async function me(c: YtClient, channelOnly = false): Promise<UserRef | null> {
+async function me(c: YtClient, channelOnly = false): Promise<AccountUser | null> {
   const res = await api.accountMenu(c)
   const header = norm.first(res, 'activeAccountHeaderRenderer')
   if (!header) return null
   const name = norm.text(header.accountName) ?? norm.text(header.channelHandle)
+  // 头像菜单本身带头像（accountPhoto），不需要额外请求
+  const avatar = norm.thumb(header.accountPhoto)
   const channel = norm.collect(res, 'browseEndpoint').map((e) => e.browseId).find((b) => typeof b === 'string' && b.startsWith('UC'))
-  if (channel || channelOnly) return norm.channelUser(channel, name)
+  if (channel || channelOnly) return n.accountUser(norm.channelUser(channel, name), avatar)
   const accounts = norm.collect(await api.accountsList(c), 'accountItem')
   const gaia = norm.first(accounts.find((a) => a.isSelected) ?? accounts[0], 'accountStateToken')?.obfuscatedGaiaId
-  return gaia ? n.userRef({ id: gaia, name, url: null }) : null
+  return n.accountUser(gaia ? n.userRef({ id: gaia, name, url: null }) : null, avatar)
 }
 
 /** 当前账号的频道 ID：登录时已存进凭证；凭证里不是频道 ID（登录时还没开频道）时再问一次头像菜单，查到后写回凭证。 */
@@ -72,7 +77,7 @@ function userChannel(c: YtClient, ctx: Ctx): Promise<string> {
 }
 
 /** 登录校验用：cookie 失效时接口可能直接回 401（AUTH_*），当作没登录。 */
-async function meOrNull(c: YtClient): Promise<UserRef | null> {
+async function meOrNull(c: YtClient): Promise<AccountUser | null> {
   try {
     return await me(c)
   } catch (err) {
@@ -135,7 +140,10 @@ async function passwordAuthLogin(ctx: Ctx, email: string, password: string) {
 export async function authStatus(ctx: Ctx): Promise<AuthStatus> {
   const c = yt(ctx)
   const out: AuthStatus = { logged_in: false, user: null, method: null, expires_at: null }
-  const user = c.loggedIn ? await meOrNull(c) : null
+  if (!c.loggedIn) return out
+  // 浏览器里登录后每约 10 分钟轮换一次时效性 cookie（AGENTS 5.8）；catbus 没有常驻进程，auth status 顺带轮一次
+  await c.rotateCookies('auth status').catch(() => false)
+  const user = await meOrNull(c)
   if (!user) return out
   const expires = c.jar.cookies.find((x) => x.name === '__Secure-3PSID' || x.name === 'SID')?.expires
   return { logged_in: true, user, method: ctx.credential.method, expires_at: expires ? n.time(expires) : null }
@@ -276,12 +284,65 @@ function assertVideo(ctx: Ctx, player: any, id: string): void {
   throw new CatbusError('UPSTREAM', `视频不可用：${reason}`, { detail: { status: ps.status ?? null, reason, id } })
 }
 
-/** 媒体地址：VISIONOS 客户端的 player。人机验证、年龄限制等拿不到地址时按 playabilityStatus 报错。 */
+/**
+ * 媒体地址，按 yt-dlp 的客户端顺序（_DEFAULT_CLIENTS）：
+ * 1. tv_samsung：首选，格式上限最高（4K AV1/vp9 的全部变体）；地址全是 signatureCipher + n 挑战，
+ *    用 player JS 解算（playerjs.ts）。player JS / 解算失败时退到下一条。
+ * 2. visionos：明文直链，不需要解算；格式上限较低。
+ * 被「Sign in to confirm you're not a bot」拦下（同一出口 IP 请求多了会发生）时，两个客户端都不带
+ * cookie（都不支持登录），改走 iOS + PO token 的兜底路径（token 由 pot.ts 生成）。
+ */
 async function mediaOf(c: YtClient, id: string) {
+  // 首选 tv_samsung：player JS（含 STS）+ player + 解算
+  try {
+    const js = await playerjs.playerJs(c, await playerJsPath(c))
+    const player = await c.tvPlayer(id, js.sts)
+    const ps = player?.playabilityStatus ?? {}
+    if (!isBot(ps) && ps.status !== 'UNPLAYABLE') {
+      const media = playableMedia(player, id, ps, js.code, 'tv')
+      if (media.length) return { media, title: (player?.videoDetails?.title as string | undefined) ?? null }
+      // tv_samsung 不给格式（年龄限制等）时按它的 playabilityStatus 报错，与 visionos 的报错一致
+    }
+    if (isBot(ps)) c.ctx.log.warn('tv_samsung player 被人机验证拦下')
+    c.ctx.log.debug(`tv_samsung 不可用（${ps.status ?? 'no status'}），退回 visionos`)
+  } catch (err) {
+    if (err instanceof CatbusError && err.code === 'RISK_CONTROL') throw err
+    c.ctx.log.debug(`tv_samsung 路径失败，退回 visionos：${err instanceof Error ? err.message : String(err)}`)
+  }
+  // visionos：明文直链
   const player = await c.mediaPlayer(id)
   const ps = player?.playabilityStatus ?? {}
-  checkBot(ps)
-  const media = norm.playMedia(player)
+  if (isBot(ps)) {
+    c.ctx.log.warn('VISIONOS player 被人机验证拦下，改走 iOS + PO token 的兜底路径')
+    return mediaByPot(c, id)
+  }
+  const media = playableMedia(player, id, ps, null)
+  return { media, title: (player?.videoDetails?.title as string | undefined) ?? null }
+}
+
+/** player JS 的路径：ytcfg 的 PLAYER_JS_URL 优先（首页配置里有），没有时 playerjs 自己问 iframe_api。 */
+async function playerJsPath(c: YtClient): Promise<string | undefined> {
+  const cfg = (await c.config()) as { playerJsUrl?: string }
+  return cfg.playerJsUrl
+}
+
+/** 空格式列表 → UPSTREAM（年龄限制、会员专享等），与人机验证区分开。 */
+function playableMedia(player: any, id: string, ps: any, playerCode: string | null, client: 'tv' | 'visionos' = 'visionos') {
+  const sig = new Map<string, string>()
+  const nSolved = new Map<string, string>()
+  if (playerCode) {
+    // 收集 tv_samsung 响应里的 s 挑战与 n 挑战，批量解算（yt-dlp 的 bulk solve 同款）
+    const sd = player?.streamingData ?? {}
+    const fmts: any[] = [...(sd.formats ?? []), ...(sd.adaptiveFormats ?? [])]
+    const sigChallenges = [...new Set(fmts.map((f) => /(?:^|&)s=([^&]+)/.exec(f.signatureCipher ?? '')?.[1] ?? null).filter((s): s is string => s != null))]
+    const nChallenges = [...new Set(fmts.map((f) => norm.formatN(f)).filter((s): s is string => s != null))]
+    const solved = playerJsTest.solve
+      ? playerJsTest.solve(playerCode, sigChallenges, nChallenges)
+      : playerjs.solveChallenges(playerCode, sigChallenges, nChallenges)
+    for (const [k, v] of solved.sig) sig.set(k, v)
+    for (const [k, v] of solved.n) nSolved.set(k, v)
+  }
+  const media = norm.playMedia(player, sig, nSolved, client)
   if (!media.length) {
     throw new CatbusError('UPSTREAM', `拿不到视频的媒体地址：${ps.reason ?? ps.status ?? id}`, {
       hint: '年龄限制、会员专享、仅儿童可见等视频不支持',
@@ -291,8 +352,38 @@ async function mediaOf(c: YtClient, id: string) {
   return media
 }
 
+/** iOS + PO token 的兜底 player：token（绑视频 ID）同时放行 player 与 GVS 直链。 */
+async function mediaByPot(c: YtClient, id: string) {
+  let player: any
+  let gvsPot: string
+  try {
+    const minter = await poMinter(c)
+    // 实测（2026-11-10）：player token 与 GVS token 都绑视频 ID，用同一个
+    gvsPot = await minter.mintAsWebsafeString(id)
+    player = await c.potPlayer(id, gvsPot)
+  } catch (err) {
+    if (err instanceof CatbusError && (err.code === 'RISK_CONTROL' || err.code === 'NETWORK')) throw err
+    throw new PotError(`PO Token 兜底失败：${err instanceof Error ? err.message : String(err)}`)
+  }
+  const ps = player?.playabilityStatus ?? {}
+  // iOS + pot 仍被人机验证拦：这是出口 IP 级的风控（pot 证明的是客户端来源，压不住 IP 信誉分，
+  // 实测 2026-11-11：重度下载同一天后，VISIONOS / iOS+pot / ANDROID+pot 全被拦，登录 WEB 会话能过但 formats 全是 SABR）。
+  // 能做的只有换出口 IP 或等信誉恢复，所以 hint 直接给这两条。
+  if (isBot(ps)) {
+    throw new PotError(`PO token 也被人机验证拦下：${ps.reason ?? ''}`)
+  }
+  const media = playableMedia(player, id, ps, null)
+  // 兜底路径的直链要带 GVS PO token（URL 追加 `&pot=`），Google 偶尔已在部分 URL 上自带
+  for (const m of media) {
+    const raw = (m as any)[RAW]
+    if (!raw?.url || /[?&]pot=/.test(raw.url)) continue
+    m.url = `${raw.url}&pot=${gvsPot}`
+  }
+  return { media, title: (player?.videoDetails?.title as string | undefined) ?? null }
+}
+
 export async function itemMedia(ctx: Ctx) {
-  return mediaOf(yt(ctx), videoId(ctx.args.item!))
+  return (await mediaOf(yt(ctx), videoId(ctx.args.item!))).media
 }
 
 const CHUNK_BYTES = 10 * 1024 * 1024
@@ -300,12 +391,37 @@ const CHUNK_BYTES = 10 * 1024 * 1024
 export async function itemDownload(ctx: Ctx) {
   const c = yt(ctx)
   const id = videoId(ctx.args.item!)
-  const media = await mediaOf(c, id)
-  return downloadMedia(ctx, c.http, id, media, downloadOptions)
+  const { media, title } = await mediaOf(c, id)
+  return downloadMedia(ctx, potRetryHttp(c, id), id, media, { ...downloadOptions, title })
+}
+
+/**
+ * GVS 下载段返回 403 且 URL 没有 pot 参数时：铸一个同绑视频 ID 的 PO token，URL 追加 `&pot=` 重试一次。
+ * VISIONOS 放行了、GVS 又收紧（风控窗口期）就轮到这一层兜底；铸不出来时维持原 403，不掩盖链路错误。
+ * mediaOf 的 pot 路径已经带了 token（potTs 注释），这里只补未带 token 的直链分段。
+ */
+function potRetryHttp(c: YtClient, id: string): Pick<YtClient['http'], 'request'> {
+  const request: YtClient['http']['request'] = async (req) => {
+    if (!req.url.includes('.googlevideo.com/') || /[?&]pot=/.test(req.url)) return c.http.request(req)
+    const res = await c.http.request(req)
+    if (res.status !== 403) return res
+    try {
+      const minter = await poMinter(c)
+      const pot = await minter.mintAsWebsafeString(id)
+      c.ctx.log.debug('GVS 下载 403，补 PO token 重试一次')
+      return await c.http.request({ ...req, url: `${req.url}&pot=${pot}` })
+    } catch (err) {
+      c.ctx.log.debug(`补 PO token 没成（${err instanceof Error ? err.message : String(err)}），维持原 403`)
+      return res
+    }
+  }
+  return { request } as Pick<YtClient['http'], 'request'>
 }
 
 const downloadOptions: DownloadOptions = {
-  headers: [['User-Agent', MEDIA_UA]],
+  // tv_samsung 的直链要用它自己的 UA 下载（其他 UA 带 Range 头会被 403，实测 2026-11-12）；
+  // visionos 用 Safari UA。来源客户端记在 RAW.client（playMedia 写入）。
+  headers: (m) => [['User-Agent', (m as any)[RAW]?.client === 'tv' ? TV_UA : MEDIA_UA]],
   ext: (m) => norm.formatExt((m as any)[RAW]?.mimeType),
   // googlevideo 拒绝整文件请求（403），不分段时还会被限速：按 10 MB 一段用 range 参数下载（与 yt-dlp 相同）
   chunked: (m) => {

@@ -48,6 +48,7 @@ catbus youtube auth login --cookie @youtube-cookie.txt
 - `auth status` 的 `expires_at` 取自 `__Secure-3PSID`（或 `SID`）的过期时间。
 - 导出 cookie 后不要在那个浏览器里退出登录，退出会让这份 cookie 失效。
 - 浏览器一直开着这个登录会话时，Google 会定期轮换会话 cookie，导出的那份几分钟到十几分钟后就失效（实测）。建议在无痕窗口里登录、导出 cookie 后直接关掉窗口，catbus 就是这个会话唯一的使用方。失效后：`auth status` 返回 `logged_in: false`；需要登录的命令报 `AUTH_EXPIRED`（YouTube 对失效的 cookie 照样返回 200 和空内容，catbus 按响应里的 `logged_in=0` 判断，不会返回空列表）。重新导出，再 `auth login` 一次。
+- **cookie 轮换**（AGENTS.md 5.8）：catbus 会复刻浏览器里 `accounts.youtube.com/RotateCookiesPage` 的自动轮换——登录后的请求发现 `logged_in=0` 时，先向 accounts.youtube.com 轮换一次时效性 cookie（`SIDCC`、`__Secure-1PSIDCC`、`__Secure-3PSIDCC`、`__Secure-1PSIDTS`、`__Secure-3PSIDTS`）并重试原请求，轮换的 Set-Cookie 自动写回凭证；`auth status` 也顺带轮换一次。间隔约 10 分钟（服务端指定），失败翻倍退避，轮换救不回来时才报 `AUTH_EXPIRED`。注意：轮换会让导出 cookie 的那个浏览器会话失效（反过来浏览器轮换也会让 catbus 的失效），两边只能留一个。
 - 没有子站点。
 
 ### 多账号
@@ -195,10 +196,10 @@ catbus youtube comment add dQw4w9WgXcQ "Nice video"
 ## 已知限制
 
 - **搜索排序只有两种**：YouTube 2025 年改版后搜索页只剩「Relevance」和「Popularity」，对应 `--sort general` 和 `--sort popular`；按上传时间排序已经下线。`--time` 按上传时间筛选仍然可用。
-- **媒体地址**：`item media` / `download` 用 YouTube 的 VISIONOS 客户端取地址，不带登录（登录后的 WEB 客户端只给 SABR 流，没有可直接下载的地址）。同一出口 IP 请求过多时，YouTube 会要求「Sign in to confirm you're not a bot」，catbus 报 `RISK_CONTROL`，过一段时间或换代理出口再试。年龄限制、会员专享、仅儿童可见等视频拿不到地址。下载得到的是视频轨和音频轨两个文件，需要的话自己用 ffmpeg 合流。下载按 10 MB 一段用 range 请求（整文件请求会被拒绝）。实测（2026-10-29）VISIONOS 的地址不带 PO token 也能完整下载；之前用的 ANDROID_VR 地址只给前约 1 分钟。
+- **媒体地址**：`item media` / `download` 按 yt-dlp 的客户端顺序取地址：先用 **tv_samsung** 客户端（TVHTML5，需要首页 ytcfg 的 visitorData 与 player JS 里的 `signatureTimestamp`），它的格式上限最高（4K 的 AV1/vp9 全部变体）；地址全是 `signatureCipher`（s 签名）且 URL 带 n 挑战，catbus 用 player JS 借 AST 解算器（yt-dlp 的 EJS 同款方式，`static/youtube/yt.solver.core.js`，纯 Node，不启动浏览器）解出后拼回 URL。player JS 下载失败、解算失败或 tv_samsung 返回 UNPLAYABLE 时，退到 **VISIONOS** 客户端的明文直链（格式上限较低），这两个客户端都不带登录（登录后的 WEB 客户端只给 SABR 流，没有可直接下载的地址）。同一出口 IP 请求过多时，player 会被要求「Sign in to confirm you're not a bot」（这个客户端不支持登录，带 cookie 也没用）；catbus 会改走 iOS 客户端并带 PO token（BotGuard 生成、绑定视频 ID，流程与 yt-dlp 的 PO Token Provider 相同，全部在 Node 里完成，不启动浏览器）。PO token 链路仍失败时才报 `RISK_CONTROL`，期间保持原退避语义：过一段时间或换代理出口再试。年龄限制、会员专享、仅儿童可见等视频拿不到地址。下载得到的是视频轨和音频轨两个文件，需要的话自己用 ffmpeg 合流。下载按 10 MB 一段用 range 参数请求（tv_samsung 的地址带 Range 请求头会被 403，要用它自己的 UA 加 `&range=` 参数分段；整文件请求也会被拒绝）。实测（2026-10-29）VISIONOS 的地址不带 PO token 也能完整下载；之前用的 ANDROID_VR 地址只给前约 1 分钟。实测（2026-11-10）：iOS + PO token 的兜底在出口 IP 被风控时可用，4K 的分组直链加 `&pot=` 后可以完整下载。实测（2026-11-12）：tv_samsung 的解算地址用 TV UA + `&range=` 分段可完整下载 4K。PO token 的 interpreter 固定来自 `www.google.com` 的静态脚本（与 Studio BotGuard 同一白名单口径）。player JS 缓存在 `~/.catbus/cache/youtube/`（player 版本轮转后重新下载，可随时删除）。
 - **列表里看不到的视频**：有些视频（实测是一个「面向儿童」的合集）点赞、加入稍后观看都成功，但 YouTube 在点赞列表、稍后观看列表里把它隐藏（页面提示「1 unavailable video is hidden」），`user likes` / `user collects` 里也就没有它。
 - **只能看自己的列表**：`user likes`、`user collects`、`user following` 只接受 `me`，YouTube 不公开别人的点赞、稍后观看和订阅。
-- **没有频道的 Google 账号**：`user get me` 报错；YouTube 不允许没有频道的账号发评论。点赞、订阅、稍后观看不受影响。这样的账号登录时 `user.id` 是 Google 账号 ID；之后开了频道，再登录到同一个账号名会被当成另一个用户拒绝，先 `auth logout -a <name>` 再登录。
+- **没有频道的 Google 账号**：`user get me` 报错；YouTube 不允许没有频道的账号发评论。点赞、订阅、稍后观看不受影响。这样的账号登录时 `user.id` 是 Google 账号 ID；之后开了频道，再登录到同一个账号名时 user.id 不同，旧凭证会被替换（stderr 有提示）；用 `--auto-bind` 会新增一个账号，而不是刷新原来的。
 - **Shorts 没有作者和发布时间**：列表（`feed list`、`item search`，以及频道页的 Shorts 栏目）里的 Shorts，YouTube 不给频道和时间，`author`、`created_at` 为 null；需要的话对这条再 `item get`。普通视频（包括多人合作的视频、订阅流里的视频）都有作者，合作视频取第一个合作者（上传者）。
 - **相对时间是近似值**：列表里的 `created_at` 由页面上的「3 days ago」这类相对时间推算；`item get` 的发布时间是精确的。计数如 `1.2M` 按显示值换算，有舍入。
 - **页面语言固定为英文**（`hl=en`），只影响 YouTube 自己生成的文字，标题和简介保持原文。

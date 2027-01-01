@@ -2,7 +2,7 @@ import { CatbusError } from '../../../core/errors.js'
 import { type MultipartPart } from '../../../core/http.js'
 import { compactJson, jsonDumps, type Pairs, quote } from '../../../core/py.js'
 import * as rand from '../../../core/rand.js'
-import type { Bili } from './client.js'
+import { type Bili, check } from './client.js'
 import { API, headers, LIVE_API, MEMBER, ORIGIN, PASSPORT, PROFILE } from './profile.js'
 import { bv2av, dumps, qvId, randomHex } from './sign.js'
 
@@ -243,6 +243,23 @@ export async function popular(b: Bili, page = 1, pageSize = 20) {
 }
 
 /**
+ * 非上游：热搜榜（`keyword hot`）。上游没有这个接口，按网页端顶栏搜索框的请求补的
+ * （bili-header 的 `wbi/search/square`，`platform=web`，web_location 取首页的 spm_prefix），没有对拍。
+ * limit 最大 50，再大接口报错。
+ */
+export async function searchSquare(b: Bili, limit = 50) {
+  const h = headers('GET').referer(`${MAIN}/`)
+  const params = withLocation(
+    [
+      ['limit', limit],
+      ['platform', 'web'],
+    ],
+    '333.1007',
+  )
+  return b.get(`${API}/x/web-interface/wbi/search/square`, { headers: h.get(), query: await b.wbi(params) })
+}
+
+/**
  * 关注的人的视频动态流（非上游：上游没有动态流接口，请求按网页端动态页 t.bilibili.com 补的，没有对拍）。
  * `type=video` 只取视频投稿；`offset` 是上一页返回的 `data.offset`，首页不带。
  */
@@ -445,6 +462,28 @@ export async function addReply(b: Bili, oid: string, message: string, type = 1, 
   return b.post(`${API}/x/v2/reply/add`, { headers: h.get(), query, form })
 }
 
+/** 非上游：投票网页在评论场景使用 x/vote 和 release_scene=reply。 */
+export async function createVote(b: Bili, info: {
+  title: string; desc: string; type: number; duration: number; vote_publisher: number
+  options: { opt_desc: string; img_url?: string }[]
+}) {
+  const h = headers('POST', { origin: ORIGIN.dynamic }).referer(`${ORIGIN.dynamic}/`)
+  // 创建没有幂等键；网关错误可能发生在服务端已创建之后。
+  const body = await b.json({
+    method: 'POST', url: `${API}/x/vote/create`,
+    headers: h.get(),
+    query: [['csrf', b.csrf]],
+    json: { vote_info: { ...info, choice_cnt: 1, only_fans_level: 0, release_scene: 'reply' } },
+  }, 0)
+  check(b.ctx, body)
+  return body.data
+}
+
+export function voteInfo(b: Bili, id: string) {
+  const h = headers('GET', { origin: ORIGIN.dynamic }).referer(`${ORIGIN.dynamic}/`)
+  return b.get(`${API}/x/vote/vote_info`, { headers: h.get(), query: [['vote_id', id]] })
+}
+
 export function deleteReply(b: Bili, oid: string, rpid: string, type = 1) {
   const h = headers('FORM').referer(`${MAIN}/`)
   const form: Pairs = [
@@ -454,6 +493,56 @@ export function deleteReply(b: Bili, oid: string, rpid: string, type = 1) {
     ['csrf', b.csrf],
   ]
   return b.post(`${API}/x/v2/reply/del`, { headers: h.get(), form })
+}
+
+/** 我的合集列表（创作中心「合集管理」，按修改时间倒序）。 */
+export function seasons(b: Bili, pn: number, ps: number) {
+  const h = headers('GET', { origin: ORIGIN.member, sameOrigin: true }).referer(UPLOAD_PAGE)
+  return b.get(`${MEMBER}/x2/creative/web/seasons`, {
+    headers: h.get(),
+    query: [
+      ['pn', pn],
+      ['ps', ps],
+      ['order', 'mtime'],
+      ['sort', 'desc'],
+    ],
+  })
+}
+
+/** 合集小节里的视频（`season/section`），排序要用。 */
+export function seasonSection(b: Bili, seasonId: number) {
+  const h = headers('GET', { origin: ORIGIN.member, sameOrigin: true }).referer(UPLOAD_PAGE)
+  return b.get(`${MEMBER}/x2/creative/web/season/section`, { headers: h.get(), query: [['id', seasonId]] })
+}
+
+/** 重排小节顺序（`season/section/edit`）：sorts 里给出 id 与 sort（1 开始）。 */
+export function editSectionSorts(
+  b: Bili,
+  section: { id: number; seasonId: number; title: string; type?: number },
+  sorts: { id: number; sort: number }[],
+) {
+  const h = headers('POST', { origin: ORIGIN.member, sameOrigin: true }).referer(UPLOAD_PAGE)
+  return b.post(`${MEMBER}/x2/creative/web/season/section/edit`, {
+    headers: h.get(),
+    query: [['csrf', b.csrf]],
+    json: { section: { type: 1, ...section }, sorts },
+  })
+}
+
+/** 把稿件加进合集的小节（`season/section/episodes/add`）。 */
+export function addSeasonEpisodes(b: Bili, sectionId: number, episodes: { aid: number; cid: number; title: string }[]) {
+  const h = headers('POST', { origin: ORIGIN.member, sameOrigin: true }).referer(UPLOAD_PAGE)
+  return b.post(`${MEMBER}/x2/creative/web/season/section/episodes/add`, {
+    headers: h.get(),
+    query: [['csrf', b.csrf]],
+    json: { sectionId, episodes: episodes.map((e) => ({ aid: e.aid, cid: e.cid, title: e.title, charging_pay: 0 })) },
+  })
+}
+
+/** 稿件分 P 的 cid（加合集要用；只读，自己或别人已发布的稿件都能查）。 */
+export function archiveVideos(b: Bili, aid: number) {
+  const h = headers('GET', { origin: ORIGIN.member, sameOrigin: true }).referer(UPLOAD_PAGE)
+  return b.get(`${MEMBER}/x/web/archive/videos`, { headers: h.get(), query: [['aid', aid]] })
 }
 
 /** 置顶 / 取消置顶一级评论（`x/v2/reply/top`）。只能在自己管理的评论区里操作，且只能置顶一级评论。 */
@@ -567,6 +656,9 @@ export interface ArchiveInput {
   private?: boolean
   /** 0 公开、1 仅自己可见；编辑时用原稿的值，避免把私密稿改公开。 */
   onlySelf?: number
+  /** 正式话题 ID 与名称（须同时指定）。 */
+  topicId?: number
+  topicName?: string
   /** 同步到动态的文案。 */
   dynamic?: string
   /** 定时发布的时间戳（unix 秒）；B 站要求 2 小时后、15 天内。 */
@@ -640,9 +732,9 @@ export function submitArchive(b: Bili, a: ArchiveInput) {
     ...(a.dtime !== undefined ? { dtime: a.dtime } : {}),
     videos: a.videos.map((v) => ({ filename: v.filename, title: v.title || a.title, desc: v.desc ?? '', cid: v.biz_id ?? null })),
     human_type2: 0,
-    topic_id: 0,
+    topic_id: a.topicId ?? 0,
     mission_id: 0,
-    topic_name: '',
+    topic_name: a.topicName ?? '',
     topic_from: '',
     act_reserve_create: 0,
     is_only_self: a.private === false ? 0 : 1,
@@ -850,6 +942,48 @@ export async function giftList(b: Bili, roomId: string | number, areaParentId: n
 
 export function areaList(b: Bili) {
   return b.get(`${LIVE_API}/xlive/web-interface/v1/index/getWebAreaList`, { headers: headers('GET', { origin: LIVE }).get(), query: [['source_id', 2]] })
+}
+
+/** 直播首页的推荐列表（非上游：按网页端 live.bilibili.com 首页补的，按页翻，不签名）。 */
+export function liveIndexList(b: Bili, page: number) {
+  return b.get(`${LIVE_API}/xlive/web-interface/v1/index/getListV2`, {
+    headers: headers('GET', { origin: LIVE }).get(),
+    query: [
+      ['platform', 'web'],
+      ['page', page],
+      ['web_location', '444.7'],
+    ],
+  })
+}
+
+/** 直播分区页的地址：子分区为 0 时是整个父分区。 */
+export const liveAreaPage = (parentAreaId: string | number, areaId: string | number) => `${LIVE}/p/eden/area-tags?parentAreaId=${parentAreaId}&areaId=${areaId}`
+
+/**
+ * 分区页 HTML 里 `window._render_data_.access_id`：second/getList 的 w_webid，缺了报 -352。
+ * 是 gaia 签发的 JWT（绑定 buvid 与 UA，有效 1 天），取不到时返回空串，由接口自己报错。
+ */
+export async function liveAccessId(b: Bili, parentAreaId: string | number, areaId: string | number): Promise<string> {
+  const h = headers('DOC').set('sec-fetch-site', 'same-origin')
+  h.insertBefore('accept-encoding', 'referer', `${LIVE}/`)
+  const res = await b.request({ url: liveAreaPage(parentAreaId, areaId), headers: h.get() })
+  if (res.status !== 200) return ''
+  return /"access_id"\s*:\s*"([^"]+)"/.exec(await res.text())?.[1] ?? ''
+}
+
+/** 分区的直播间列表（非上游：按网页端分区页 /p/eden/area-tags 补的）。子分区为 0 时是整个父分区；带 w_webid 后 wbi 签名。 */
+export async function liveAreaList(b: Bili, parentAreaId: string | number, areaId: string | number, page: number, webid: string) {
+  const params: Pairs = [
+    ['platform', 'web'],
+    ['parent_area_id', parentAreaId],
+    ['area_id', areaId],
+    ['sort_type', ''],
+    ['page', page],
+    ['vajra_business_key', ''],
+    ['web_location', '444.253'],
+    ['w_webid', webid],
+  ]
+  return b.get(`${LIVE_API}/xlive/web-interface/v1/second/getList`, { headers: headers('GET', { origin: LIVE }).get(), query: await b.wbi(params) })
 }
 
 export function bagList(b: Bili, roomId: string | number) {

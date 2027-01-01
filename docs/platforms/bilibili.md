@@ -8,7 +8,7 @@
 | 上游仓库 | [cv-cat/BilibiliApis](https://github.com/cv-cat/BilibiliApis) |
 | 移植基线 | master 上的 [`0234d81`](https://github.com/cv-cat/BilibiliApis/commit/0234d8188b40314d011358d60424bb88fd291a1f)，记录在 [`src/platforms/bilibili/UPSTREAM`](../../src/platforms/bilibili/UPSTREAM) |
 | 端 | web ✓ · app ○ 规划中 · pc ○ 规划中 |
-| 命令（web） | 已实现 49 条（✓ 41 · ◐ 8），规划中 ○ 29 条 |
+| 命令（web） | 已实现 50 条（✓ 41 · ◐ 9），规划中 ○ 28 条 |
 
 B 站是 catbus 的参考实现（`src/platforms/bilibili/web/`），也是 10 个平台里登录方式最全的。命令表由注册表生成，与 `catbus platforms bilibili` 一致；选项以 `catbus bilibili <resource> <action> --help` 为准。通用的命令语法、输出结构见 [AGENTS.md 第 4 节](../../AGENTS.md#4-命令规范)。
 
@@ -60,12 +60,12 @@ B 站是 catbus 的参考实现（`src/platforms/bilibili/web/`），也是 10 �
 | `item related` | ✓ | 相关推荐。 |
 | `item list` | ✓ | 我发布的稿件，带审核状态。 |
 | `item media` | ✓ | 稿件的媒体地址。 |
-| `item download` | ✓ | 下载稿件的媒体。 |
+| `item download` | ✓ | 下载稿件的媒体，可同时导出信息和评论（`--meta`、`--comments`）。 |
 | `item like` | ✓ | 点赞。 |
 | `item unlike` | ✓ | 取消点赞。 |
 | `item collect` | ✓ | 收藏。私有选项 `--folder`。 |
 | `item uncollect` | ✓ | 取消收藏。私有选项 `--folder`。 |
-| `item publish` | ✓ | 发布稿件。必须给 `--video`、`--title`、至少一个 `--tag` 和 `--category`（取值见 `item categories`）。取值：`--visibility` public / private。支持 `--schedule` 定时发布（ISO 时间，B 站要求 2 小时后、15 天内）。不支持 `--image`、`--topic`、`--mention`、`--poi`、`--price`。私有选项 `--source`、`--dynamic`、`--allow-reprint`、`--cover43`。 |
+| `item publish` | ✓ | 发布稿件。必须给 `--video`、`--title`、至少一个 `--tag` 和 `--category`（取值见 `item categories`）。取值：`--visibility` public / private。支持 `--schedule` 定时发布（ISO 时间，B 站要求 2 小时后、15 天内）。`--topic <话题 ID>` 须与 `--topic-name <话题名称>` 一起提供，最多一个话题。不支持 `--image`、`--mention`、`--poi`、`--price`。私有选项 `--topic-name`、`--source`、`--dynamic`、`--allow-reprint`、`--cover43`、`--series`。 |
 | `item edit` | ✓ | 编辑已投稿件。不给 `--video` 时只改资料，按编辑页接口取原稿的分 P（`filename` + `cid`）；`--cover` 是 16:9（播放页）、`--cover43` 是 4:3（稿件列表页），缺省沿用原图；`--schedule` 改期 / `none` 取消定时，缺省沿用原稿；不给 `--visibility` 时沿用原稿的可见性。提交后进入重新审核。平台扩展。 |
 | `item delete` | ◐ | 删除稿件。需要人机验证（极验点选），catbus 还不能自动通过，会报 `RISK_CONTROL`。危险操作，需要确认。 |
 | `item categories` | ✓ | 稿件分类，即 `--category` 的取值。 |
@@ -78,7 +78,7 @@ B 站是 catbus 的参考实现（`src/platforms/bilibili/web/`），也是 10 �
 | 命令 | 状态 | 说明 |
 |---|---|---|
 | `comment list` | ◐ | 评论列表。支持视频、专栏、纯文字 / 转发动态及图文动态；图文动态通过非上游动态详情接口获取相簿评论区 ID，没有对拍。取值：`--sort` popular / latest。 |
-| `comment add` | ◐ | 发表评论。动态只支持纯文字和转发：图文动态（带图）的评论区挂在相簿上，上游没有查相簿 ID 的接口；稿件、专栏不受影响。私有选项 `--root`。 |
+| `comment add` | ◐ | 发表评论。动态只支持纯文字和转发：图文动态（带图）的评论区挂在相簿上，上游没有查相簿 ID 的接口；稿件、专栏不受影响。可用 `--root` 指定根评论，`--vote <投票 ID>` 在文末附上投票页链接。 |
 | `comment delete` | ◐ | 删除评论。动态只支持纯文字和转发：图文动态（带图）的评论区挂在相簿上，上游没有查相簿 ID 的接口；稿件、专栏不受影响。危险操作，需要确认。 |
 | `comment pin` / `unpin` | ✓ | 置顶 / 取消置顶一级评论。平台扩展，接口 `x/v2/reply/top`；只能置顶自己管理的评论区里的一级评论，已有置顶时再置顶报 12029。 |
 | `comment replies <item> <comment>` | ◐ | 视频、专栏、图文动态根评论下的可见楼中楼。`<comment>` 为 `comment list` 返回的根评论 ID。使用非上游的楼中楼及动态详情接口，没有对拍；纯文字和转发动态的楼中楼尚未验证，不支持。支持 `--limit`、`--cursor`、`--all`、jsonl 和 `--raw`。 |
@@ -95,6 +95,7 @@ B 站是 catbus 的参考实现（`src/platforms/bilibili/web/`），也是 10 �
 | 命令 | 状态 | 说明 |
 |---|---|---|
 | `live get` | ✓ | 直播间信息。 |
+| `live list` | ◐ | 正在直播的直播间。不带 `--category` 为直播首页推荐；`--category` 取 `live categories` 的父分区或子分区 id。非上游：请求按网页端直播首页和分区页补的。 |
 | `live search` | ✓ | 搜索直播。 |
 | `live categories` | ✓ | 直播分类。 |
 | `live listen` | ✓ | 监听弹幕、礼物、进场等事件。持续输出 jsonl。 |
@@ -104,7 +105,7 @@ B 站是 catbus 的参考实现（`src/platforms/bilibili/web/`），也是 10 �
 | `live media` | ✓ | 直播流地址。 |
 | `live start` | ✓ | 开播。`--category` 为直播分区，取值见 `live categories`。 |
 | `live stop` | ✓ | 下播。 |
-| `live list`、`live like`、`live rank`、`live replays` | ○ | 规划中 |
+| `live like`、`live rank`、`live replays` | ○ | 规划中 |
 
 ### media
 
@@ -147,18 +148,46 @@ B 站是 catbus 的参考实现（`src/platforms/bilibili/web/`），也是 10 �
 | `draft get` | ✓ | 专栏草稿。平台扩展。 |
 | `draft delete` | ✓ | 删专栏草稿。平台扩展。危险操作，需要确认。 |
 
+### series
+
+| 命令 | 状态 | 说明 |
+|---|---|---|
+| `series list` | ◐ | 我创建的合集：id、标题、集数、链接。非上游：创作中心合集管理接口（`x2/creative/web/seasons`），只能列自己的合集。 |
+| `series items` | ○ | 规划中。 |
+| `series add` | ✓ | 把已发布的稿件加进合集（`x2/creative/web/season/section/episodes/add`），挂到合集的第一个小节下。平台扩展。 |
+| `series sort` | ◐ | 按发布时间重排合集第一个小节里的稿件（`--order asc` 最早在前，默认；`desc` 最新在前）。非上游：`x2/creative/web/season/section/edit`，合集自己的「排序方式」开关仍需网页端设置。平台扩展。 |
+
+### keyword
+
+| 命令 | 状态 | 说明 |
+|---|---|---|
+| `keyword hot` | ◐ | 热搜词：网页端搜索框下的「bilibili 热搜」，按热度排序，`heat` 为热度值。非上游：请求按网页端补的（`x/web-interface/wbi/search/square`），最多 50 条，不含置顶词。 |
+| `keyword suggest` | ○ | 规划中 |
+
 ### 整组规划中
 
 下面这些 resource 在本平台还没有已实现的命令，执行时都返回 `NOT_IMPLEMENTED`（退出码 4）。
 
 | resource | 命令 |
 |---|---|
-| `keyword` | `suggest` `hot` |
 | `notice` | `list` `count` |
 | `msg` | `list` `history` `send` `listen` `read` `revoke` `delete` |
-| `series` | `list` `items` |
 | `history` | `list` |
 | `topic` | `search` |
+
+### 评论区投票
+
+创建单选投票时，依次传入选项。图片投票再按同一顺序传入 PNG 或 JPEG 图片（本地文件或 URL）。命令返回投票 ID 和观众可打开的 B 站链接。
+
+```bash
+catbus bilibili vote create --title "下一张头像选哪张？" --duration 48h \
+  --option "A 工牌蓝" --option "B 周末绿" --image ./blue.png --image ./green.png
+catbus bilibili comment add "$BVID" "点投票选一张，票高的换头像。" --vote "$VOTE_ID"
+catbus bilibili comment pin "$BVID" "$COMMENT_ID"
+catbus bilibili vote get "$VOTE_ID"
+```
+
+`VOTE_ID` 取创建结果的 `data.id`，`COMMENT_ID` 取评论结果的 `data.id`。评论或置顶失败时，使用已返回的 ID 从该步重试。文字投票只需省略图片。若按发稿时间结票，把 `--duration 48h` 换为 `--ends-at` 加上发稿后 48 小时的带时区时间，如 `2030-04-03T18:00:00+08:00`。用 `vote get` 核对平台记录的截止时间、参与人数和各选项票数。
 
 ## 私有选项与平台扩展
 
@@ -207,6 +236,9 @@ B 站是 catbus 的参考实现（`src/platforms/bilibili/web/`），也是 10 �
 catbus bilibili auth login
 
 # 稿件详情、播放地址、下载
+# 发布时关联一个正式话题（ID 和名称需自行查证）
+catbus bilibili item publish --video ./demo.mp4 --title '示例' --tag AI --category 230 --topic 1255303 --topic-name 'AI IN ALL！'
+
 catbus bilibili item get BV1xx411c7mD
 catbus bilibili item media BV1xx411c7mD
 catbus bilibili item download BV1xx411c7mD --dir ./bili

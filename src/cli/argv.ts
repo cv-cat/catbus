@@ -3,18 +3,22 @@ import { CatbusError } from '../core/errors.js'
 import { describeOption, flagName, type OptionKind, STANDARD_OPTIONS } from '../core/options.js'
 import type { Platform } from '../core/registry.js'
 import { VOCAB } from '../core/vocab.js'
+import { WEB_OPTIONS } from './commands/web.js'
 
 export const GLOBAL_FLAGS = {
   account: { type: 'string', short: 'a' },
   endpoint: { type: 'string', short: 'e' },
   output: { type: 'string', short: 'o' },
   raw: { type: 'boolean' },
+  fields: { type: 'string' },
+  'dry-run': { type: 'boolean' },
   proxy: { type: 'string' },
   verbose: { type: 'boolean', short: 'v' },
   quiet: { type: 'boolean', short: 'q' },
   yes: { type: 'boolean', short: 'y' },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean' },
+  web: { type: 'boolean' },
 } as const satisfies ParseArgsOptionsConfig
 
 export interface GlobalFlags {
@@ -22,12 +26,16 @@ export interface GlobalFlags {
   endpoint?: string
   output?: string
   raw?: boolean
+  fields?: string
+  'dry-run'?: boolean
   proxy?: string
   verbose?: boolean
   quiet?: boolean
   yes?: boolean
   help?: boolean
   version?: boolean
+  /** `--web`：catbus web 的别名 */
+  web?: boolean
 }
 
 export interface Parsed {
@@ -44,13 +52,14 @@ export interface Parsed {
 export function collectOptionKinds(platforms: Platform[]): Map<string, OptionKind> {
   const kinds = new Map<string, OptionKind>()
   const add = (key: string, schema: Parameters<typeof describeOption>[0], where: string) => {
-    if (key in GLOBAL_FLAGS) throw new Error(`选项 --${flagName(key)}（${where}）与全局选项重名`)
+    if (flagName(key) in GLOBAL_FLAGS) throw new Error(`选项 --${flagName(key)}（${where}）与全局选项重名`)
     const kind = describeOption(schema).kind
     const prev = kinds.get(key)
     if (prev && prev !== kind) throw new Error(`选项 --${flagName(key)}（${where}）的类型 ${kind} 与别处的 ${prev} 不一致`)
     kinds.set(key, kind)
   }
   for (const [k, s] of Object.entries(STANDARD_OPTIONS)) add(k, s, '标准选项')
+  for (const [k, s] of Object.entries(WEB_OPTIONS)) add(k, s, '全局命令 web')
   for (const [key, spec] of Object.entries(VOCAB)) for (const [k, s] of Object.entries(spec.options)) add(k, s, key)
   for (const p of platforms) {
     for (const e of Object.values(p.endpoints)) {

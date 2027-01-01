@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliCompressSync, deflateSync } from 'node:zlib'
@@ -218,6 +218,15 @@ describe('bilibili 对拍：上传的结果与动态配图', () => {
 })
 
 describe('bilibili 对拍：命令流程', () => {
+  it('auth status 头像：nav 的 face（不额外请求），统一成 https', async () => {
+    const c = loadCase('bilibili', 'nav')
+    const patched = { ...c, responses: [{ ...c.responses[0]!, body: { ...(c.responses[0]!.body as any), data: { ...(c.responses[0]!.body as any).data, face: 'http://i0.hdslb.com/bfs/face/fake.jpg' } } }] }
+    const { requests, result, error } = await replay(patched, () => commands.authStatus(loggedCtx()))
+    if (error) throw error
+    expectRequests(requests, c.requests)
+    expect((result as any).user).toEqual({ id: '10001', name: '测试', url: 'https://space.bilibili.com/10001', avatar: 'https://i0.hdslb.com/bfs/face/fake.jpg' })
+  })
+
   it('游客 item get：匿名设备初始化（spi → bili_ticket → 指纹上报）后取稿件详情', async () => {
     const c = loadCase('bilibili', 'guest_item_get')
     const { itemGet } = await import('../src/platforms/bilibili/web/commands.js')
@@ -267,6 +276,10 @@ async function runCommand(
 
 const ok = (data: unknown) => ({ code: 0, message: '0', data })
 
+/** 直播首页 / 分区列表：真实响应裁剪，直播间、主播、图片地址都换成了虚构值。 */
+const LIVE_FIXTURES = join(import.meta.dirname, 'fixtures', 'bilibili')
+const liveFixture = (name: string) => JSON.parse(readFileSync(join(LIVE_FIXTURES, name), 'utf8'))
+
 // 非上游楼中楼接口：只用虚构评论、用户、视频 aid 和专栏 ID。
 const THREAD_ITEM = 'av100001'
 const THREAD_BVID = av2bv('100001')
@@ -302,8 +315,8 @@ describe('bilibili comment replies：非上游楼中楼', () => {
     expect(requests[0]!.cookies).toContainEqual(['SESSDATA', 'fake-sessdata'])
     expect(result.data[0]).toEqual({
       id: '71002', item_id: THREAD_BVID, parent_id: '71001',
-      author: { id: '10002', name: '测试用户', url: 'https://space.bilibili.com/10002' },
-      text: '测试回复 71002', created_at: '2023-11-15T06:13:20+08:00', stats: { likes: 3, replies: 0 },
+      author: { id: '10002', name: '测试用户', url: 'https://space.bilibili.com/10002', avatar: null },
+      text: '测试回复 71002', media: [], created_at: '2023-11-15T06:13:20+08:00', stats: { likes: 3, replies: 0 },
     })
     expect(result.data[0][RAW]).toEqual(raw)
     expect(result.page).toEqual({ cursor: '2', has_more: true })
@@ -708,6 +721,27 @@ describe('bilibili 命令：审查修复', () => {
     expect(web().commands.get('folder items')).toMatchObject({ upstream: 'partial', note: expect.stringContaining('非上游') })
   })
 
+  it('keyword hot：网页端搜索框的热搜，heat 取 heat_score，不含置顶词（非上游，没有对拍）', async () => {
+    const trending = {
+      title: 'bilibili热搜',
+      list: [
+        { keyword: '热词一', show_name: '热词一', heat_score: 19184860 },
+        { keyword: '', show_name: '只有展示名', heat_score: '1.2万' },
+        { keyword: '', show_name: '' },
+      ],
+      top_list: [{ keyword: '置顶词', heat_score: 0 }],
+    }
+    const { result, urls, requests } = await runCommand('keywordHot', {}, (url) => (url.includes('search/square') ? ok({ trending }) : ok({})))
+    const square = urls.find((u) => u.includes('search/square'))!
+    expect(square).toBe('https://api.bilibili.com/x/web-interface/wbi/search/square?limit=50&platform=web&web_location=333.1007&w_rid=00944996ef74fab3b147864142c50715&wts=1790000000')
+    expect(requests.find((r) => r.url === square)!.headers).toContainEqual(['referer', 'https://www.bilibili.com/'])
+    expect(result).toEqual([
+      { text: '热词一', heat: 19184860 },
+      { text: '只有展示名', heat: 12000 },
+    ])
+    expect(web().commands.get('keyword hot')).toMatchObject({ upstream: 'partial', note: expect.stringContaining('非上游') })
+  })
+
   it('feed list --kind following：关注的人的视频动态，游标是接口的 offset，跳过没有 bvid 的动态（非上游，没有对拍）', async () => {
     const FEED = 'https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all?type=video&timezone_offset=-480&features=itemOpusStyle'
     const dyn = (bvid: string | null) => ({
@@ -802,6 +836,25 @@ describe('bilibili 命令：审查修复', () => {
       url.includes('/wbi/view') ? ok({ bvid: BVID, cid: 1 }) : ok({ durl: [{ order: 1, url: 'https://v/1.flv', length: 5000 }] }),
     )
     expect(old.result).toMatchObject([{ id: '1', type: 'video', url: 'https://v/1.flv', duration: 5 }])
+
+    // --all-tracks：全部视频轨按画质、码率从高到低，全部音频轨（含杜比全景声）按码率从高到低
+    const withDolby = { ...dash, dolby: { type: 1, audio: [{ id: 30250, bandwidth: 500, baseUrl: 'https://a/dolby' }] } }
+    const all = await runCommand('itemMedia', { args: { item: BVID }, options: { allTracks: true } }, (url) =>
+      url.includes('/wbi/view') ? ok({ bvid: BVID, cid: 1 }) : ok({ dash: withDolby }),
+    )
+    expect(all.result.map((m: any) => [m.type, m.url])).toEqual([
+      ['video', 'https://v/80-high'],
+      ['video', 'https://v/80-low'],
+      ['video', 'https://v/64'],
+      ['audio', 'https://a/flac'],
+      ['audio', 'https://a/dolby'],
+      ['audio', 'https://a/192k'],
+      ['audio', 'https://a/64k'],
+    ])
+    expect(all.result[0][RAW]).toEqual(dash.video[2])
+    // 不带选项时不变：杜比全景声不参与挑最高码率的那一路
+    const best = await runCommand('itemMedia', { args: { item: BVID } }, (url) => (url.includes('/wbi/view') ? ok({ bvid: BVID, cid: 1 }) : ok({ dash: withDolby })))
+    expect(best.result.map((m: any) => m.url)).toEqual(['https://v/80-high', 'https://a/flac'])
   })
 
   it('item subtitles：字幕 JSON 按行归一化', async () => {
@@ -819,6 +872,72 @@ describe('bilibili 命令：审查修复', () => {
       ['1', '辣条', { amount: 100, currency: 'BILI_SILVER' }],
       ['31036', '小花花', { amount: 0.1, currency: 'CNY' }],
     ])
+  })
+
+  it('live list：不带 --category 走直播首页推荐（getListV2，按页翻、不签名）', async () => {
+    const index = liveFixture('live-index.json')
+    const { result, urls, requests } = await runCommand('liveList', {}, () => index)
+    expect(urls).toEqual(['https://api.live.bilibili.com/xlive/web-interface/v1/index/getListV2?platform=web&page=1&web_location=444.7'])
+    expect(requests[0]!.headers).toContainEqual(['origin', 'https://live.bilibili.com'])
+    expect(result.page).toEqual({ cursor: '2', has_more: true })
+    expect(result.data).toEqual([
+      {
+        id: '900001',
+        url: 'https://live.bilibili.com/900001',
+        title: '测试直播间标题1',
+        status: 'live',
+        host: { id: '920001', name: '测试主播1', url: 'https://space.bilibili.com/920001', avatar: 'https://i0.hdslb.com/bfs/face/fake1.jpg' },
+        cover: 'https://i0.hdslb.com/bfs/live/fake_cover_1.jpg',
+        stats: { viewers: 12345 },
+      },
+      {
+        id: '900002',
+        url: 'https://live.bilibili.com/900002',
+        title: '测试直播间标题2',
+        status: 'live',
+        host: { id: '920002', name: '测试主播2', url: 'https://space.bilibili.com/920002', avatar: 'https://i0.hdslb.com/bfs/face/fake2.jpg' },
+        cover: null,
+        stats: { viewers: 678 },
+      },
+    ])
+    expect(result.data[0][RAW]).toEqual(index.data.list[0])
+
+    const next = await runCommand('liveList', { cursor: '3' }, () => ok({ list: [], has_more: 0 }))
+    expect(next.urls[0]).toContain('&page=3&')
+    expect(next.result.page).toEqual({ cursor: null, has_more: false })
+  })
+
+  it.each([
+    ['父分区', '2', '2', '0'],
+    ['子分区', '329', '2', '329'],
+  ])('live list --category %s：按 live categories 解析出 (父, 子)，取分区页的 access_id 作 w_webid 再 wbi 签名', async (_kind, category, parent, area) => {
+    const route = (url: string) => {
+      if (url.includes('/getWebAreaList')) return liveFixture('live-area-list.json')
+      if (url.startsWith('https://live.bilibili.com/p/eden/area-tags')) return readFileSync(join(LIVE_FIXTURES, 'live-area-page.html'), 'utf8')
+      return liveFixture('live-area.json')
+    }
+    const { result, urls, requests } = await runCommand('liveList', { options: { category }, cursor: '2' }, route)
+    expect(urls).toHaveLength(3)
+    expect(urls[0]).toBe('https://api.live.bilibili.com/xlive/web-interface/v1/index/getWebAreaList?source_id=2')
+    expect(urls[1]).toBe(`https://live.bilibili.com/p/eden/area-tags?parentAreaId=${parent}&areaId=${area}`)
+    expect(requests[1]!.headers).toContainEqual(['referer', 'https://live.bilibili.com/'])
+    expect(urls[2]).toMatch(
+      new RegExp(
+        `^https://api\\.live\\.bilibili\\.com/xlive/web-interface/v1/second/getList\\?platform=web&parent_area_id=${parent}&area_id=${area}` +
+          '&sort_type=&page=2&vajra_business_key=&web_location=444\\.253&w_webid=fake\\.webid\\.token&w_rid=[0-9a-f]{32}&wts=1790000000$',
+      ),
+    )
+    expect(result.page).toEqual({ cursor: '3', has_more: true })
+    expect(result.data.map((l: any) => [l.id, l.host.name, l.cover, l.stats.viewers])).toEqual([
+      ['800001', '测试主播1', 'https://i0.hdslb.com/bfs/live/fake_user_cover_1.jpg', 12345],
+      ['800002', '测试主播2', 'https://i0.hdslb.com/bfs/live/fake_cover_2.jpg', 678],
+    ])
+  })
+
+  it('live list --category：不存在的分区报 USAGE，提示 live categories，不请求列表', async () => {
+    const { error, urls } = await runCommand('liveList', { options: { category: '99999' } }, () => liveFixture('live-area-list.json'))
+    expect(error).toMatchObject({ code: 'USAGE', hint: 'catbus bilibili live categories' })
+    expect(urls).toHaveLength(1)
   })
 
   it('live send：弹幕和送礼都返回直播间 id', async () => {
@@ -999,6 +1118,30 @@ describe('bilibili 纯算', () => {
     ])
   })
 
+  it('视频弹幕 --raw：挂上原始字段（类型、字号、颜色），取不到的为 null', () => {
+    const W = pb.protobuf.Writer
+    // id=1 progress=2 mode=3 fontsize=4 color=5 content=7 ctime=8 pool=11 idStr=12
+    const e = W.create().uint32(8).int64(7).uint32(16).int32(3000).uint32(24).int32(5).uint32(32).int32(25).uint32(40).uint32(16711680)
+    e.uint32(58).string('顶部红字').uint32(64).int64(1700000000).uint32(88).int32(1).uint32(98).string('77')
+    const reply = W.create().uint32(10).bytes(e.finish())
+    const [d] = commands.decodeDanmaku(reply.finish(), BVID)
+    expect(d).toMatchObject({ id: '77', offset: 3, text: '顶部红字' })
+    expect((d as any)[RAW]).toEqual({
+      id: '7',
+      progress: 3000,
+      mode: 5,
+      fontsize: 25,
+      color: 16711680,
+      midHash: null,
+      content: '顶部红字',
+      ctime: 1700000000,
+      weight: null,
+      pool: 1,
+      idStr: '77',
+      attr: null,
+    })
+  })
+
   it('直播长连 pack / unpack：头 16 字节；zlib（ver 2）、brotli（ver 3）嵌套解开，op 3 为人气值', () => {
     const head = commands.pack(Buffer.from('ab'), 7, 0)
     expect([...head.subarray(0, 16)]).toEqual([0, 0, 0, 18, 0, 16, 0, 0, 0, 0, 0, 7, 0, 0, 0, 1])
@@ -1044,7 +1187,10 @@ describe('bilibili 纯算', () => {
   it('直播长连：人气值与未映射的 cmd 输出为 other', () => {
     expect(norm.popularityEvent(1234)).toMatchObject({ type: 'other', text: '人气值 1234', user: null })
     expect(norm.liveEvent({ cmd: 'WATCHED_CHANGE', data: { num: 12000, text_large: '1.2万人看过' } })).toMatchObject({ type: 'other', text: '1.2万人看过' })
-    expect(norm.liveEvent({ cmd: 'ONLINE_RANK_COUNT', data: { count: 3 } })).toMatchObject({ type: 'other', text: 'ONLINE_RANK_COUNT', user: null })
+    expect(norm.liveEvent({ cmd: 'ONLINE_RANK_COUNT', data: { count: 3 } })).toMatchObject({ type: 'other', text: '在线 3', user: null, stats: { viewers: 3, likes: null } })
+    expect(norm.liveEvent({ cmd: 'ONLINE_RANK_COUNT', data: { count: 3, online_count: 1520, online_count_text: '1520' } })).toMatchObject({ stats: { viewers: 1520 } })
+    expect(norm.liveEvent({ cmd: 'LIKE_INFO_V3_UPDATE', data: { click_count: 8765 } })).toMatchObject({ type: 'other', text: '点赞 8765', stats: { viewers: null, likes: 8765 } })
+    expect(norm.liveEvent({ cmd: 'DANMU_MSG', info: [[0, 1, 25, 0, 1700000000000], '弹幕', [7, '观众']] })).toMatchObject({ stats: null })
     expect(norm.liveEvent({ cmd: 'GUARD_BUY', data: { uid: 5, username: 'g', gift_name: '舰长', num: 1, start_time: 1700000000 } })).toMatchObject({
       type: 'gift',
       user: { id: '5', name: 'g' },
@@ -1232,6 +1378,58 @@ describe('bilibili 定时发布', () => {
   })
 })
 
+describe('bilibili 投稿话题', () => {
+  it('投稿请求携带话题 ID 与名称，未指定时保留原来的默认值', async () => {
+    const requests: PreparedRequest[] = []
+    const restore = mockSender((p) => {
+      requests.push(p)
+      return fakeResponse({ code: 0, message: '0', data: { bvid: BVID } }, { headers: [['content-type', 'application/json']], url: p.url })
+    })
+    const base = { videos: [{ filename: 'n1', biz_id: 9 }], title: 't', tid: 17, tag: 'a' }
+    try {
+      await logged((b) => api.submitArchive(b, { ...base, topicId: 1255303, topicName: 'AI IN ALL！' }))
+      await logged((b) => api.submitArchive(b, base))
+    } finally { restore() }
+    const bodies = requests.map((p) => JSON.parse(Buffer.from(p.body as Uint8Array).toString('utf8')))
+    expect(bodies[0]).toMatchObject({ topic_id: 1255303, topic_name: 'AI IN ALL！' })
+    expect(bodies[1]).toMatchObject({ topic_id: 0, topic_name: '' })
+  })
+
+  it('投稿命令将话题参数传到最终提交请求', async () => {
+    const { error, bodies } = await runCommand('itemPublish', {
+      options: { video: COVER_FILE, title: 't', tag: ['a'], category: '17', topic: ['1255303'], topicName: 'AI IN ALL！' },
+    }, (url) => {
+      if (url.includes('/preupload?')) return { OK: 1, endpoint: 'https://upload.example', upos_uri: 'upos://demo/test.mp4', auth: 'fake', biz_id: 9, chunk_size: 1024 }
+      if (url.includes('uploads&')) return { OK: 1, upload_id: 'fake-upload' }
+      if (url.startsWith('https://upload.example/')) return { OK: 1 }
+      if (url.includes('/x/vu/web/add/v3')) return { code: 0, message: '0', data: { bvid: BVID } }
+      return { code: 0, message: '0', data: {} }
+    })
+    expect(error).toBeUndefined()
+    const body = bodies.find((b) => typeof b === 'string' && b.includes('"topic_id"'))
+    expect(JSON.parse(String(body))).toMatchObject({ topic_id: 1255303, topic_name: 'AI IN ALL！' })
+  })
+
+  it('无效的话题参数在上传前报错', async () => {
+    for (const options of [
+      { topic: ['1255303'] }, { topicName: 'AI IN ALL！' },
+      { topic: ['abc'], topicName: 'AI IN ALL！' }, { topic: ['1', '2'], topicName: '话题' },
+      { topic: ['0'], topicName: '话题' }, { topic: ['9007199254740992'], topicName: '话题' },
+      { topic: ['1255303'], topicName: '  ' },
+    ]) {
+      const { error, urls } = await runCommand('itemPublish', { options: { video: COVER_FILE, title: 't', tag: ['a'], category: '17', ...options } }, () => ({}))
+      expect(error, JSON.stringify(options)).toMatchObject({ code: 'USAGE' })
+      expect(urls).toEqual([])
+    }
+  })
+
+  it('投稿命令暴露话题选项', () => {
+    const c = web().commands.get('item publish')!
+    expect(c.options).toHaveProperty('topic')
+    expect(c.options).toHaveProperty('topicName')
+  })
+})
+
 describe('bilibili 双封面（16:9 + 4:3）与只改资料', () => {
   const VIEW = 'https://member.bilibili.com/x/vupre/web/archive/view'
   const COVER_UP = 'https://member.bilibili.com/x/vu/web/cover/up'
@@ -1308,5 +1506,201 @@ describe('bilibili 双封面（16:9 + 4:3）与只改资料', () => {
     expect(editBody(keep.bodies).dtime).toBe(DTIME)
     const cancel = await runCommand('itemEdit', { args: { item: BVID }, options: { schedule: 'none' } }, route())
     expect(editBody(cancel.bodies).dtime).toBe(0)
+  })
+})
+
+describe('bilibili 合集（series）', () => {
+  const SEASONS = 'https://member.bilibili.com/x2/creative/web/seasons'
+  const ADD = 'https://member.bilibili.com/x2/creative/web/season/section/episodes/add'
+
+  const route = (over: { seasons?: unknown } = {}) => (url: string) => {
+    if (url.startsWith(SEASONS)) {
+      return over.seasons ?? ok({
+        total: 1,
+        seasons: [
+          {
+            season: { id: 9514897, title: '鲸鱼娘打工日记', ep_num: 14 },
+            sections: { sections: [{ id: 10660317, type: 1, title: '正片', epCount: 14 }] },
+          },
+        ],
+      })
+    }
+    if (url.includes('/x/web/archive/videos')) return ok({ archive: { aid: 80433022, bvid: BVID, title: '旧标题' }, videos: [{ cid: 43455154355, index: 1, title: '旧标题' }] })
+    if (url.startsWith(ADD)) return ok({})
+    return { code: 0, message: '0', ttl: 1 }
+  }
+
+  it('series list：id / 标题 / 集数 / 链接，只能列自己的', async () => {
+    const { result, error } = await runCommand('seriesList', {}, route())
+    expect(error).toBeUndefined()
+    expect(result.data).toEqual([{ id: '9514897', name: '鲸鱼娘打工日记', count: 14, url: expect.stringContaining('/channel/collectiondetail?sid=9514897') }])
+    expect(result.page).toEqual({ cursor: null, has_more: false })
+    const other = await runCommand('seriesList', { args: { user: '2' } }, route())
+    expect(other.error).toMatchObject({ code: 'UNSUPPORTED' })
+  })
+
+  it('series add：按合集 ID 找到小节，用 season/switch 挂稿', async () => {
+    const { bodies, error, result } = await runCommand('seriesAdd', { args: { series: '9514897', item: BVID } }, route())
+    expect(error).toBeUndefined()
+    expect(result).toEqual({ id: BVID })
+    const addBody = bodies.map((b) => String(b)).find((b) => b.includes('sectionId'))
+    expect(JSON.parse(String(addBody))).toEqual({ sectionId: 10660317, episodes: [{ aid: 80433022, cid: 43455154355, title: '旧标题', charging_pay: 0 }] })
+  })
+
+  it('series add：合集链接也能识别，找不到合集时报 USAGE', async () => {
+    const link = 'https://space.bilibili.com/1/channel/collectiondetail?sid=9514897'
+    const hit = await runCommand('seriesAdd', { args: { series: link, item: BVID } }, route())
+    expect(hit.error).toBeUndefined()
+    const miss = await runCommand('seriesAdd', { args: { series: '404', item: BVID } }, route())
+    expect(miss.error).toMatchObject({ code: 'USAGE' })
+    expect(miss.urls.every((u) => !u.includes('episodes/add'))).toBe(true)
+  })
+})
+
+describe('bilibili：列表里的视频时长（normalize）', () => {
+  it('durationOf 认秒数和「mm:ss」「h:mm:ss」，取不到为 null', async () => {
+    const { durationOf } = await import('../src/platforms/bilibili/web/normalize.js')
+    expect(durationOf(411)).toBe(411)
+    expect(durationOf('28:24')).toBe(1704)
+    expect(durationOf('1:02:03')).toBe(3723)
+    expect(durationOf('0:00')).toBeNull()
+    expect(durationOf('')).toBeNull()
+    expect(durationOf('ab:cd')).toBeNull()
+    expect(durationOf(null)).toBeNull()
+  })
+
+  it('各列表的视频卡片带一条 url 为 null、只有时长的视频 Media', async () => {
+    const norm = await import('../src/platforms/bilibili/web/normalize.js')
+    const media = (it: { media: unknown[] }) => JSON.parse(JSON.stringify(it.media))
+    const one = (duration: number, width: number | null = null, height: number | null = null) => [{ id: null, type: 'video', url: null, width, height, duration }]
+    expect(media(norm.searchVideo({ bvid: 'BV1', duration: '28:24' }))).toEqual(one(1704))
+    expect(media(norm.spaceVideo({ bvid: 'BV1', length: '03:04' }))).toEqual(one(184))
+    expect(media(norm.feedVideo({ bvid: 'BV1', duration: 14381 }))).toEqual(one(14381))
+    expect(media(norm.favVideo({ bvid: 'BV1', duration: 46 }))).toEqual(one(46))
+    expect(media(norm.followingVideo({ modules: { module_dynamic: { major: { archive: { bvid: 'BV1', duration_text: '02:22' } } } } })!)).toEqual(one(142))
+    // view：竖屏稿件 dimension.rotate=1 时宽高对调
+    expect(media(norm.video({ bvid: 'BV1', duration: 60, dimension: { width: 1920, height: 1080, rotate: 1 } }))).toEqual(one(60, 1080, 1920))
+    expect(media(norm.archive({ Archive: { bvid: 'BV1', duration: 30, dimension: { width: 1920, height: 1080, rotate: 0 } } }))).toEqual(one(30, 1920, 1080))
+    // 没有时长时仍是空数组
+    expect(norm.searchVideo({ bvid: 'BV1' }).media).toEqual([])
+  })
+})
+
+describe('bilibili live list：CLI 分页', () => {
+  useTempHome()
+
+  it('--category --all 翻到 has_more 为 0；分区页 HTML 每条命令只取一次，新命令重新取', async () => {
+    await writeCredential(loggedCtx().credential)
+    const area = liveFixture('live-area.json')
+    const pages: number[] = []
+    const htmls: string[] = []
+    const restoreRand = deterministic({ now: NOW })
+    const restore = mockSender((p) => {
+      const json = (body: object) => fakeResponse(body, { headers: [['content-type', 'application/json']], url: p.url })
+      if (p.url.includes('/getWebAreaList')) return json(liveFixture('live-area-list.json'))
+      if (p.url.startsWith('https://live.bilibili.com/p/eden/area-tags')) {
+        htmls.push(p.url)
+        return fakeResponse(readFileSync(join(LIVE_FIXTURES, 'live-area-page.html'), 'utf8'), { headers: [['content-type', 'text/html']], url: p.url })
+      }
+      const u = new URL(p.url)
+      expect(u.pathname).toBe('/xlive/web-interface/v1/second/getList')
+      expect(u.searchParams.get('w_webid')).toBe('fake.webid.token')
+      const pn = Number(u.searchParams.get('page'))
+      pages.push(pn)
+      const list = area.data.list.map((v: any) => ({ ...v, roomid: v.roomid + pn * 10 }))
+      return json(ok({ ...area.data, list, has_more: pn < 3 ? 1 : 0 }))
+    })
+    try {
+      const all = await cli('bilibili', 'live', 'list', '--category', '86', '-a', 'default', '-q', '--all')
+      expect(all.code).toBe(0)
+      expect(all.env).toMatchObject({ ok: true, resource: 'live', action: 'list', page: { cursor: null, has_more: false } })
+      expect(all.env.data.map((l: any) => l.id)).toEqual(['800011', '800012', '800021', '800022', '800031', '800032'])
+      expect(pages).toEqual([1, 2, 3])
+      expect(htmls).toEqual(['https://live.bilibili.com/p/eden/area-tags?parentAreaId=2&areaId=86'])
+
+      const limited = await cli('bilibili', 'live', 'list', '--category', '86', '-a', 'default', '-q', '--limit', '3')
+      expect(limited.env.data).toHaveLength(3)
+      expect(limited.env.page).toEqual({ cursor: '2#skip=1', has_more: true })
+      expect(htmls).toHaveLength(2)
+    } finally {
+      restore()
+      restoreRand()
+    }
+  })
+})
+
+describe('bilibili 评论区投票', () => {
+  useTempHome()
+  const options = { title: '选张头像', option: ['蓝', '绿'], duration: '48h' }
+  const voteUrl = 'https://t.bilibili.com/vote/h5/index/#/result?vote_id=123'
+
+  it('文字投票仅创建一次，返回可用于评论的入口', async () => {
+    const { urls, bodies, result, error } = await runCommand('voteCreate', { options }, () => ok({ vote_id: 123 }))
+    expect(error).toBeUndefined()
+    expect(urls).toEqual(['https://api.bilibili.com/x/vote/create?csrf=fakecsrf0123456789abcdef01234567'])
+    expect(JSON.parse(String(bodies[0]))).toEqual({ vote_info: {
+      title: '选张头像', desc: '', type: 0, duration: 172800, vote_publisher: 10001,
+      options: [{ opt_desc: '蓝' }, { opt_desc: '绿' }], choice_cnt: 1, only_fans_level: 0, release_scene: 'reply',
+    } })
+    expect(result).toEqual({ id: '123', url: voteUrl })
+  })
+
+  it('图片与选项按顺序配对，从绝对截止时刻算剩余时间', async () => {
+    let uploads = 0
+    const { urls, bodies, requests, error } = await runCommand('voteCreate', { options: {
+      ...options, duration: undefined, endsAt: new Date(NOW + 900_000).toISOString(), image: [IMAGE_FILE, COVER_FILE],
+    } }, (url) => url.includes('/upload_bfs') ? ok({ image_url: `image-${++uploads}` }) : ok({ vote_id: 123 }))
+    expect(error).toBeUndefined()
+    expect(uploads).toBe(2)
+    expect(urls).toHaveLength(3)
+    expect(requests[0]?.multipart?.[0]?.filename).toBe('pic.png')
+    expect(requests[1]?.multipart?.[0]?.filename).toBe('cover.JPG')
+    expect(JSON.parse(String(bodies[2])).vote_info).toMatchObject({
+      type: 1, duration: 900, options: [{ opt_desc: '蓝', img_url: 'image-1' }, { opt_desc: '绿', img_url: 'image-2' }],
+    })
+  })
+
+  it('截止时间已过或图片上传失败时不创建投票', async () => {
+    const expired = await runCommand('voteCreate', { options: { ...options, endsAt: new Date(NOW - 1).toISOString() } }, () => ok({}))
+    expect(expired.error).toMatchObject({ code: 'USAGE' })
+    expect(expired.urls).toEqual([])
+    const failed = await runCommand('voteCreate', { options: { ...options, image: [IMAGE_FILE, IMAGE_FILE] } }, () => ok({}))
+    expect(failed.error).toMatchObject({ code: 'UPSTREAM' })
+    expect(failed.urls).toHaveLength(1)
+    expect(failed.urls[0]).toContain('/upload_bfs')
+  })
+
+  it.each([
+    ['--duration', '48h', '--image', 'one.png'],
+    ['--duration', '48h', '--ends-at', '2030-04-03T18:00:00+08:00'],
+    ['--ends-at', '2030-04-03T18:00:00'],
+    [],
+  ])('CLI 校验图片数与互斥截止参数 %j', async (...flags) => {
+    const r = await cli('bilibili', 'vote', 'create', '--title', '选张头像', '--option', '蓝', '--option', '绿', ...flags, '-q')
+    expect(r.env.error.code).toBe('USAGE')
+  })
+
+  it('查询读取服务端票数和截止时间，未返回的零票按网页规则显示', async () => {
+    const { urls, result, error } = await runCommand('voteGet', { args: { vote: '123' } }, () => ok({ vote_info: {
+      vote_id: 123, title: '选张头像', end_time: 1795930905, join_num: 4,
+      options: [{ opt_idx: 1, opt_desc: '蓝', img_url: 'image-1', cnt: 4 }, { opt_idx: 2, opt_desc: '绿' }],
+    } }))
+    expect(error).toBeUndefined()
+    expect(urls).toEqual(['https://api.bilibili.com/x/vote/vote_info?vote_id=123'])
+    expect(result).toEqual({ id: '123', url: voteUrl, title: '选张头像', description: null,
+      ends_at: expect.any(String), participants: 4, options: [
+        { id: '1', text: '蓝', image: 'image-1', votes: 4 }, { id: '2', text: '绿', image: null, votes: 0 },
+      ],
+    })
+    expect(Date.parse(result.ends_at)).toBe(1795930905000)
+  })
+
+  it('保留评论全文与上期链接，末尾的投票入口随评论 ID 一同返回', async () => {
+    const original = '请投票\n上一期｜https://www.bilibili.com/video/' + BVID + '/'
+    const { result, bodies, error } = await runCommand('commentAdd', { args: { item: BVID, text: original }, options: { vote: '123' } }, () => ok({ rpid_str: '456' }))
+    const text = original + '\n\n投票｜' + voteUrl
+    expect(error).toBeUndefined()
+    expect(new URLSearchParams(String(bodies[0])).get('message')).toBe(text)
+    expect(result).toMatchObject({ id: '456', text })
   })
 })

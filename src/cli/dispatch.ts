@@ -2,10 +2,10 @@ import { readFile } from 'node:fs/promises'
 import { resolve as resolvePath } from 'node:path'
 import { text as readStdin } from 'node:stream/consumers'
 import { z } from 'zod'
-import { checkAccountName, endpointFlag, getCurrent, GUEST, newCredential, readCredential, writeCredential } from '../core/auth-store.js'
+import { checkAccountName, endpointFlag, getCurrent, GUEST, migrateDiscordDesktopAuth, newCredential, readCredential, syncStatusUser, writeCredential } from '../core/auth-store.js'
 import { resolveNetwork } from '../core/config.js'
 import { CatbusError, toCatbusError } from '../core/errors.js'
-import { createLogger, type Logger } from '../core/log.js'
+import { createLogger, type Logger, redact } from '../core/log.js'
 import { describeOption, flagName, PAGING, parseDuration, STANDARD_VALUES } from '../core/options.js'
 import {
   type AvailableEndpoint,
@@ -17,7 +17,7 @@ import {
   type Platform,
 } from '../core/registry.js'
 import * as rand from '../core/rand.js'
-import type { Credential } from '../core/schemas.js'
+import type { Account, AuthStatus, Credential } from '../core/schemas.js'
 import { type Args, type Options, VOCAB } from '../core/vocab.js'
 import { findPlatform, PLATFORMS } from '../platforms/index.js'
 import { collectOptionKinds, type GlobalFlags, type Parsed, parseArgv } from './argv.js'
@@ -28,11 +28,11 @@ import { version } from './commands/version.js'
 import { confirm } from './confirm.js'
 import { nativeHint } from './hints.js'
 import { commandHelp, GLOBAL_HELP, platformHelp, resourceHelp, rootHelp } from './help.js'
-import { FORMATS, type Format, Output } from './output.js'
+import { FORMATS, type Format, Output, parseFields } from './output.js'
 
 z.config(z.locales.zhCN())
 
-const GLOBAL_COMMANDS = ['platforms', 'doctor', 'auth', 'config', 'version']
+const GLOBAL_COMMANDS = ['platforms', 'doctor', 'auth', 'config', 'version', 'web', 'tui']
 
 function printHelp(text: string): number {
   process.stdout.write(text + '\n')
@@ -50,14 +50,20 @@ export async function run(argv: string[]): Promise<number> {
       out.format = g.output as Format
     }
     out.raw = g.raw ?? false
+    if (g.fields != null) out.fields = parseFields(g.fields)
     const log = createLogger({ verbose: g.verbose, quiet: g.quiet })
 
+    // --web 是 catbus web 的别名（AGENTS 4.10）：catbus --web stop 等同于 catbus web stop
+    if (g.web) {
+      const words = parsed.positionals[0] === 'web' ? parsed.positionals.slice(1) : parsed.positionals
+      return await runGlobal('web', words, parsed, out, log)
+    }
     const [first, ...rest] = parsed.positionals
     if (first == null) {
-      if (g.version && !g.help) return await runGlobal('version', [], parsed, out)
+      if (g.version && !g.help) return await runGlobal('version', [], parsed, out, log)
       return printHelp(rootHelp())
     }
-    if (GLOBAL_COMMANDS.includes(first)) return await runGlobal(first, rest, parsed, out)
+    if (GLOBAL_COMMANDS.includes(first)) return await runGlobal(first, rest, parsed, out, log)
     const platform = findPlatform(first)
     if (!platform) {
       throw new CatbusError('USAGE', `未知的平台或命令：${first}`, { hint: 'catbus platforms 列出所有平台；catbus --help 查看用法' })
@@ -70,10 +76,20 @@ export async function run(argv: string[]): Promise<number> {
   }
 }
 
-async function runGlobal(name: string, words: string[], parsed: Parsed, out: Output): Promise<number> {
+async function runGlobal(name: string, words: string[], parsed: Parsed, out: Output, log: Logger): Promise<number> {
   const action = words[0] ?? null
   out.meta = { platform: null, endpoint: null, resource: name, action: null, account: null }
   if (parsed.global.help) return printHelp(GLOBAL_HELP[name]!)
+  if (parsed.global['dry-run']) throw new CatbusError('USAGE', '--dry-run 只用于平台命令', { hint: `catbus ${name} --help` })
+  if (name === 'web') {
+    const { web, WEB_OPTIONS } = await import('./commands/web.js')
+    const extra = Object.keys(parsed.options).filter((k) => !(k in WEB_OPTIONS))
+    if (extra.length) throw new CatbusError('USAGE', `catbus web 不接受选项 --${flagName(extra[0]!)}`, { hint: 'catbus web --help' })
+    if (words.length > 1) throw new CatbusError('USAGE', `多余的参数：${words.slice(1).join(' ')}`, { hint: 'catbus web --help' })
+    out.meta.action = action
+    await web(action, parsed.options, log, (info) => out.result(info))
+    return 0
+  }
   const extra = Object.keys(parsed.options)
   if (extra.length) throw new CatbusError('USAGE', `catbus ${name} 不接受选项 --${flagName(extra[0]!)}`, { hint: `catbus ${name} --help` })
   const noArgs = () => {
@@ -81,6 +97,12 @@ async function runGlobal(name: string, words: string[], parsed: Parsed, out: Out
   }
 
   switch (name) {
+    case 'tui': {
+      noArgs()
+      // 全屏界面：画在 stdout 的备用屏幕上，退出后终端恢复原样（AGENTS 4.13）。只在这里动态加载，其他命令不付启动成本
+      const { runTui } = await import('../tui/index.js')
+      return runTui()
+    }
     case 'version':
       noArgs()
       out.result(version())
@@ -127,8 +149,8 @@ async function runGlobal(name: string, words: string[], parsed: Parsed, out: Out
   throw new CatbusError('ERROR', `未处理的全局命令：${name}`)
 }
 
-function parseEndpoint(value: string | undefined): Endpoint {
-  if (value == null) return 'web'
+function parseEndpoint(value: string | undefined, fallback: Endpoint): Endpoint {
+  if (value == null) return fallback
   if (!(ENDPOINTS as readonly string[]).includes(value)) {
     throw new CatbusError('USAGE', `不支持的端：${value}`, { hint: '-e web、-e app 或 -e pc' })
   }
@@ -167,7 +189,7 @@ function unsupported(platform: Platform, endpoint: Endpoint, resource: string, a
 
 async function runPlatform(platform: Platform, words: string[], parsed: Parsed, out: Output, log: Logger): Promise<number> {
   const g = parsed.global
-  const endpoint = parseEndpoint(g.endpoint)
+  const endpoint = parseEndpoint(g.endpoint, platform.defaultEndpoint)
   const p = platform.id
   const [resource, action, ...argWords] = words
   out.meta = { platform: p, endpoint, resource: resource ?? null, action: action ?? null, account: null }
@@ -177,7 +199,7 @@ async function runPlatform(platform: Platform, words: string[], parsed: Parsed, 
   const ep = platform.endpoints[endpoint]
   const known = hasResource(platform, resource)
   if (action == null || g.help) {
-    const listed = ep === 'planned' ? platform.endpoints.web : ep
+    const listed = ep === 'planned' ? platform.endpoints[platform.defaultEndpoint] : ep
     const found = action != null && listed !== 'planned' ? listed.commands.get(`${resource} ${action}`) : undefined
     if (found) return printHelp(commandHelp(platform, endpoint, found))
     if (known) return printHelp(resourceHelp(platform, endpoint, resource))
@@ -202,11 +224,18 @@ async function runPlatform(platform: Platform, words: string[], parsed: Parsed, 
     })
   }
 
+  if (key === 'auth login') checkAutoBind(platform, endpoint, options, g)
   const identity = await resolveIdentity(platform, endpoint, command, args, g, log)
   // auth login 没有当前账号时登录到 default（AGENTS 5.3），信封里写实际登录的账号
   out.meta.account = identity.account ?? (key === 'auth login' ? 'default' : null)
 
   const needConfirm = typeof command.confirm === 'function' ? command.confirm(options) : command.confirm === true
+  // --dry-run：检查到这里为止，不确认、不读文件、不联网（AGENTS 6.1）
+  if (g['dry-run']) {
+    out.fields = null
+    out.result({ args, options: redact(options), confirm: needConfirm })
+    return 0
+  }
   if (needConfirm) await confirm(`catbus ${p} ${key} ${argWords.join(' ')}`.trim(), g.yes ?? false)
 
   await readFileOptions(options)
@@ -214,28 +243,8 @@ async function runPlatform(platform: Platform, words: string[], parsed: Parsed, 
   log.debug(`${p} (${endpoint}) ${key}`, { account: identity.account, ...network })
   const handler = await command.handler!()
   const controller = new AbortController()
-  const ctx: HandlerContext = {
-    platform,
-    endpoint,
-    resource,
-    action,
-    args,
-    options,
-    account: identity.account,
-    credential: identity.credential,
-    cursor: (options.cursor as string | undefined) ?? null,
-    raw: out.raw,
-    config: network,
-    log,
-    signal: controller.signal,
-    saveCredential: async (credential: Credential) => {
-      if (credential.platform !== p || credential.endpoint !== endpoint) throw new Error('saveCredential：平台或端不匹配')
-      await writeCredential(credential)
-    },
-  }
-
-  // 不支持游客态的端上，游客凭证只在内存里（见 resolveIdentity）
-  const snapshot = ctx.credential.account === GUEST && !ep.guest ? null : JSON.stringify(ctx.credential)
+  const ctx = createHandlerContext({ platform, endpoint, command, args, options, identity, network, log, raw: out.raw, signal: controller.signal })
+  const snapshot = credentialSnapshot(ctx.credential, ep, command)
   try {
     if (command.stream) {
       out.format = 'jsonl'
@@ -243,7 +252,10 @@ async function runPlatform(platform: Platform, words: string[], parsed: Parsed, 
     } else if (command.paged) {
       await runPaged(platform, ctx, handler, out)
     } else {
-      out.result(await handler(ctx))
+      const data = await handler(ctx)
+      // auth login 实际落盘的账号可能与目标不同（--auto-bind），信封里写实际的
+      if (key === 'auth login' && data && typeof (data as Account).account === 'string') out.meta.account = (data as Account).account
+      out.result(settle(command, ctx, data))
     }
   } finally {
     await persistCredential(ctx.credential, snapshot)
@@ -251,19 +263,90 @@ async function runPlatform(platform: Platform, words: string[], parsed: Parsed, 
   return 0
 }
 
+function isAuthStatus(value: unknown): value is AuthStatus {
+  return typeof value === 'object' && value != null && 'logged_in' in value && 'user' in value
+}
+
+/** handler 的返回值在输出前的加工：auth status 在线校验拿到的新昵称 / 头像合并回凭证，随 persistCredential 落盘。 */
+export function settle(command: Command, ctx: HandlerContext, data: unknown): unknown {
+  return command.key === 'auth status' && isAuthStatus(data) ? syncStatusUser(ctx.credential, data) : data
+}
+
+/** `auth login --auto-bind` 按登录的用户决定账号名（AGENTS 5.3），不能再指定账号或子站点。 */
+export function checkAutoBind(platform: Platform, endpoint: Endpoint, options: Options, g: GlobalFlags): void {
+  if (!options.autoBind) return
+  const p = platform.id
+  const hint = `catbus ${p} auth login --auto-bind${endpointFlag(endpoint)}`
+  if (g.account != null) throw new CatbusError('USAGE', '--auto-bind 会自动选择账号，不能和 -a 一起用', { hint })
+  if (options.scope != null) throw new CatbusError('USAGE', '--auto-bind 不能和 --scope 一起用：子站点要登录到已有账号，用 -a 指定', { hint: `catbus ${p} auth login -a <账号> --scope ${options.scope}${endpointFlag(endpoint)}` })
+}
+
+// 本文件里带 export 的函数（settle、checkAutoBind 以及下面这些）同时给终端界面用（经 src/cli/exec.ts，AGENTS 4.13）：
+// 界面在进程内运行同一批 handler，校验、身份、凭证落盘的规则只有这一份。runPlatform 里新增一步检查或加工时，
+// 写成这样的导出函数，再在 exec.ts 的 prepare / invoke 里补上同一步，界面就跟着生效。
+
+/** handler 的上下文；保存凭证只经 core（AGENTS 5.4）。 */
+export function createHandlerContext(init: {
+  platform: Platform
+  endpoint: Endpoint
+  command: Command
+  args: Args
+  options: Options
+  identity: { account: string | null; credential: Credential }
+  network: { proxy: string | null; timeout: number }
+  log: Logger
+  raw: boolean
+  signal: AbortSignal
+}): HandlerContext {
+  const { platform, endpoint, command, options, identity } = init
+  return {
+    platform,
+    endpoint,
+    resource: command.resource,
+    action: command.action,
+    args: init.args,
+    options,
+    account: identity.account,
+    credential: identity.credential,
+    cursor: (options.cursor as string | undefined) ?? null,
+    raw: init.raw,
+    config: init.network,
+    log: init.log,
+    signal: init.signal,
+    saveCredential: async (credential: Credential) => {
+      if (credential.platform !== platform.id || credential.endpoint !== endpoint) throw new Error('saveCredential：平台或端不匹配')
+      await writeCredential(credential)
+    },
+  }
+}
+
+/**
+ * 命令开始前的凭证快照，结束时与之比较决定要不要落盘（persistCredential）。null 表示不落盘：
+ * - 不支持游客态的端上，游客凭证只在内存里（见 resolveIdentity）；
+ * - auth login 的新凭证由 finishLogin 落盘，结束时再写回目标账号的旧凭证会把它盖掉。
+ */
+export function credentialSnapshot(credential: Credential, ep: AvailableEndpoint, command: Command): string | null {
+  return command.key === 'auth login' || (credential.account === GUEST && !ep.guest) ? null : JSON.stringify(credential)
+}
+
 /**
  * 请求中更新过的凭证（Set-Cookie、刷新的 token、新生成的游客设备数据）落盘。
  * 账号文件已被删除（logout）时不再写回。
  */
-async function persistCredential(credential: Credential, snapshot: string | null): Promise<void> {
+export async function persistCredential(credential: Credential, snapshot: string | null): Promise<void> {
   if (snapshot == null || JSON.stringify(credential) === snapshot) return
   const { platform, endpoint, account } = credential
-  if (account !== GUEST && !(await readCredential(platform, endpoint as Endpoint, account).catch(() => null))) return
+  if (account !== GUEST) {
+    const saved = await readCredential(platform, endpoint as Endpoint, account).catch(() => null)
+    // 已被删除（logout），或者命令执行期间文件换成了另一个用户（重新登录）：不用旧凭证覆盖
+    const before = (JSON.parse(snapshot) as Credential).user?.id ?? null
+    if (!saved || (saved.user?.id ?? null) !== before) return
+  }
   await writeCredential(credential)
 }
 
 /** 选项与参数校验：不适用的选项 → 标准取值 → 位置参数个数 → zod → 跨参数约束。 */
-function validate(platform: Platform, command: Command, words: string[], given: Options): { args: Args; options: Options } {
+export function validate(platform: Platform, command: Command, words: string[], given: Options): { args: Args; options: Options } {
   const p = platform.id
   const help = `catbus ${p} ${command.key} --help`
   for (const key of Object.keys(given)) {
@@ -315,7 +398,7 @@ function validate(platform: Platform, command: Command, words: string[], given: 
 }
 
 /** 身份：-a > _current > 游客（AGENTS 5.2）。auth 命令只解析账号名，不做登录检查。 */
-async function resolveIdentity(
+export async function resolveIdentity(
   platform: Platform,
   endpoint: Endpoint,
   command: Command,
@@ -324,6 +407,7 @@ async function resolveIdentity(
   log: Logger,
 ): Promise<{ account: string | null; credential: Credential }> {
   const p = platform.id
+  if (p === 'discord' && endpoint === 'pc') await migrateDiscordDesktopAuth()
   const e = endpointFlag(endpoint)
   const ep = platform.endpoints[endpoint] as AvailableEndpoint
   const blank = () => newCredential({ platform: p, endpoint, account: GUEST, method: 'guest' })
@@ -363,7 +447,7 @@ async function resolveIdentity(
  * `--text @file`、`--cookie @file|-`：从文件或 stdin 读取。
  * `--text @file` 同时把文件的绝对路径记在 `textFile` 里，正文里的相对路径（如 Markdown 插图）按它所在目录解析。
  */
-async function readFileOptions(options: Options): Promise<void> {
+export async function readFileOptions(options: Options): Promise<void> {
   for (const key of ['text', 'cookie']) {
     const v = options[key]
     if (typeof v !== 'string') continue

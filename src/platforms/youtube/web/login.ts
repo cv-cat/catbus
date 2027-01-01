@@ -9,7 +9,7 @@
  *
  * BotGuard 的两个 blob（identifier 与 password 各一）由页面 VM 生成，与 tsdict 原配；
  * 实测同一对模板可跨会话复用（dsh/TL 替换为新会话的值即可）。模板失效（MI613e/B4hajb
- * 回 [3]）时用 capture 工具重新采集一次，见 working_dir/youtube_login_reverse_20261107。
+ * 回 [3]）时重新采集一对模板。
  * 密码在 B4hajb 的 f.req 内层明文传输（TLS 内）。
  */
 import { CatbusError } from '../../../core/errors.js'
